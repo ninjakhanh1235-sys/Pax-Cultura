@@ -415,32 +415,34 @@ func execute_miracle(civ: Civilization, miracle_id: String, target_world: Vector
 						if ((dx * 13 + dy * 7) & 3) == 0:
 							world_map.spawn_resource_at(c, WorldMap.ResourceTile.BERRY if (sprouted % 2 == 0) else WorldMap.ResourceTile.TREE)
 							sprouted += 1
-			civ.deposit_resource("food", 25)
+			civ.deposit_resource("food", 20)
 			for c_var in civ.citizens:
 				if is_instance_valid(c_var):
 					var c: Citizen = c_var
-					c.heal(25.0)
+					c.heal(20.0)
 			if projectile_pool != null:
 				projectile_pool.spawn_burst(civ.get_drop_off_world_pos(), 52.0, Color("6da34d"))
+				projectile_pool.spawn_rising_motes(civ.get_drop_off_world_pos(), 48.0, Color("6da34d"), "spark", 18)
 			answered_impact = true
 		"mend":
 			var r_m: float = 56.0
 			if projectile_pool != null:
 				projectile_pool.spawn_burst(target_world, r_m, Color("4fd1b5"))
+				projectile_pool.spawn_rising_motes(target_world, r_m, Color("4fd1b5"), "cross", 16)
 			for c_var in civ.citizens:
 				if is_instance_valid(c_var):
 					var c: Citizen = c_var
 					if c.global_position.distance_to(target_world) <= r_m:
 						if c.hp < c.max_hp:
 							answered_impact = true
-						c.heal(45.0)
+						c.heal(40.0)
 			for b_var in civ.buildings:
 				if is_instance_valid(b_var):
 					var b: Building = b_var
 					if b.global_position.distance_to(target_world) <= r_m + 12.0:
 						if b.hp < b.max_hp:
 							answered_impact = true
-						b.repair_damage(45.0)
+						b.repair_damage(40.0)
 		"gentle_rain":
 			var r_g: float = 72.0
 			var center_c: Vector2i = world_map.world_to_cell(target_world)
@@ -459,12 +461,13 @@ func execute_miracle(civ: Civilization, miracle_id: String, target_world: Vector
 					if c.global_position.distance_to(target_world) <= r_g:
 						c.heal(15.0)
 			if projectile_pool != null:
-				projectile_pool.spawn_burst(target_world, r_g, Color("67b7dc"))
+				projectile_pool.spawn_rain_fx(target_world, r_g, 2.4)
 			answered_impact = planted > 0
 		"inspire":
 			var r_i: float = 64.0
 			if projectile_pool != null:
 				projectile_pool.spawn_burst(target_world, r_i, Color("ffdf73"))
+				projectile_pool.spawn_rising_motes(target_world, r_i, Color("ffdf73"), "spark", 18)
 			for c_var in civ.citizens:
 				if is_instance_valid(c_var):
 					var c: Citizen = c_var
@@ -480,7 +483,7 @@ func execute_miracle(civ: Civilization, miracle_id: String, target_world: Vector
 		"earthquake":
 			var r_eq: float = 72.0
 			if projectile_pool != null:
-				projectile_pool.spawn_burst(target_world, r_eq, Color("b57a4a"))
+				projectile_pool.spawn_quake_fx(target_world, r_eq)
 			for other_var in all_civs:
 				var other: Civilization = other_var
 				if other == null or other == civ:
@@ -489,18 +492,20 @@ func execute_miracle(civ: Civilization, miracle_id: String, target_world: Vector
 					if is_instance_valid(b_var):
 						var b: Building = b_var
 						if b.global_position.distance_to(target_world) <= r_eq + 12.0:
-							b.take_damage(180.0, null)
+							b.take_damage(220.0, null)
 							answered_impact = true
 				for u_var in other.citizens.duplicate():
 					if is_instance_valid(u_var):
 						var u: Citizen = u_var
 						if u.global_position.distance_to(target_world) <= r_eq:
-							u.take_damage(55.0, null)
+							u.stun_timer = maxf(u.stun_timer, 3.5)
+							u.take_damage(20.0, null)
 							answered_impact = true
 		"great_flood":
-			var r_fl: float = 64.0
+			var r_fl: float = 68.0
 			if projectile_pool != null:
-				projectile_pool.spawn_burst(target_world, r_fl, Color("3c7899"))
+				projectile_pool.spawn_wave_fx(target_world, r_fl)
+			world_map.flood_cells_to_mud(world_map.world_to_cell(target_world), 3)
 			for other_var in all_civs:
 				var other: Civilization = other_var
 				if other == null or other == civ:
@@ -512,62 +517,46 @@ func execute_miracle(civ: Civilization, miracle_id: String, target_world: Vector
 							var push: Vector2 = (u.global_position - target_world).normalized()
 							if push == Vector2.ZERO:
 								push = Vector2.RIGHT
-							var dest_c: Vector2i = world_map.find_nearest_walkable(world_map.world_to_cell(u.global_position + push * 48.0), u.global_position, 4)
+							var dest_c: Vector2i = world_map.find_nearest_walkable(world_map.world_to_cell(u.global_position + push * 72.0), u.global_position, 5)
 							if dest_c.x >= 0:
 								u.global_position = world_map.cell_to_world(dest_c)
-							u.take_damage(65.0, null)
+							u.slow_timer = maxf(u.slow_timer, 5.0)
+							u.take_damage(25.0, null)
 							answered_impact = true
 		"resurrection":
 			if projectile_pool != null:
-				projectile_pool.spawn_pillar_fx(target_world, 42.0, Color("f2efe9"))
+				projectile_pool.spawn_pillar_fx(target_world, 34.0, Color("f2efe9"))
+				projectile_pool.spawn_rising_motes(target_world, 42.0, Color("fff4c2"), "soul", 18)
 			var revived: int = 0
-			while revived < 3 and not civ.recent_fallen.is_empty():
+			while revived < 2 and civ.citizens.size() < civ.pop_cap and not civ.recent_fallen.is_empty():
 				var entry: Dictionary = civ.recent_fallen.pop_back()
 				var rev_role: String = str(entry.get("role", "soldier"))
 				var spawned: Citizen = spawn_unit_at_world(civ, rev_role, target_world)
 				if spawned != null:
-					spawned.inspired_timer = 10.0
+					spawned.hp = maxf(10.0, spawned.max_hp * 0.60)
 					revived += 1
-			if revived == 0:
-				var guardian: Citizen = spawn_unit_at_world(civ, civ.get_frontline_unit_role(), target_world)
-				if guardian != null:
-					guardian.inspired_timer = 10.0
-					revived = 1
 			answered_impact = revived > 0
 		"radiant_avatar":
 			var av: Citizen = spawn_unit_at_world(civ, "radiant_avatar", target_world)
 			if av != null and projectile_pool != null:
 				projectile_pool.spawn_pillar_fx(av.global_position, 36.0, Color("ffdf73"))
+				projectile_pool.spawn_rising_motes(av.global_position, 28.0, Color("ffdf73"), "spark", 14)
 			answered_impact = av != null
 		"divine_judgment":
 			var r_dj: float = 84.0
 			if projectile_pool != null:
-				projectile_pool.spawn_pillar_fx(target_world, r_dj, Color("ffdf73"))
-				projectile_pool.spawn_burst(target_world, r_dj, Color("ffdf73"))
-			for other_var in all_civs:
-				var other: Civilization = other_var
-				if other == null or other == civ:
-					continue
-				for u_var in other.citizens.duplicate():
-					if is_instance_valid(u_var):
-						var u: Citizen = u_var
-						if u.global_position.distance_to(target_world) <= r_dj:
-							u.take_damage(180.0, null)
-							answered_impact = true
-				for b_var in other.buildings.duplicate():
-					if is_instance_valid(b_var):
-						var b: Building = b_var
-						if b.global_position.distance_to(target_world) <= r_dj + 12.0:
-							b.take_damage(200.0, null)
-							answered_impact = true
+				projectile_pool.spawn_judgment_barrage(target_world, r_dj, civ, all_civs)
+			answered_impact = true
 		"age_of_miracles":
-			civ.age_of_miracles_timer = 20.0
+			civ.age_of_miracles_timer = 15.0
 			if projectile_pool != null:
 				projectile_pool.spawn_burst(civ.get_drop_off_world_pos(), 72.0, Color("fff4c2"))
+				projectile_pool.spawn_rising_motes(civ.get_drop_off_world_pos(), 64.0, Color("fff4c2"), "spark", 22)
 			answered_impact = true
 		"ascension":
 			if projectile_pool != null:
 				projectile_pool.spawn_pillar_fx(civ.get_drop_off_world_pos(), 84.0, Color("ffdf73"))
+				projectile_pool.spawn_rising_motes(civ.get_drop_off_world_pos(), 78.0, Color("ffdf73"), "spark", 26)
 			for c_var in civ.citizens:
 				if is_instance_valid(c_var):
 					var c: Citizen = c_var
@@ -695,31 +684,50 @@ func _apply_mass_blink(civ: Civilization, target_world: Vector2, selected_units:
 
 
 func _apply_divine_smite(civ: Civilization, center: Vector2) -> void:
-	var radius: float = 44.0
-	if projectile_pool != null:
-		projectile_pool.spawn_pillar_fx(center, radius, Color("ffdf73"))
-		projectile_pool.spawn_burst(center, radius, Color("ffdf73"))
-	for c_var in civ.citizens:
-		if is_instance_valid(c_var):
-			var c: Citizen = c_var
-			if c.global_position.distance_to(center) <= radius:
-				c.heal(45.0)
+	# Precision radiant lightning bolt: strikes the strongest enemy unit in a tight radius for heavy single-target dmg + stun
+	var radius: float = 28.0
+	var primary_target: Citizen = null
+	var highest_hp: float = -1.0
 	for other_var in all_civs:
 		var other: Civilization = other_var
 		if other == null or other == civ:
 			continue
-		var enemy_units: Array = other.citizens.duplicate()
-		for u_var in enemy_units:
+		for u_var in other.citizens:
 			if is_instance_valid(u_var):
 				var u: Citizen = u_var
-				if u.global_position.distance_to(center) <= radius:
-					u.take_damage(110.0, null)
-		var enemy_blds: Array = other.buildings.duplicate()
-		for b_var in enemy_blds:
-			if is_instance_valid(b_var):
-				var b: Building = b_var
-				if b.global_position.distance_to(center) <= radius + 10.0:
-					b.take_damage(110.0, null)
+				if u.global_position.distance_to(center) <= radius + 12.0 and u.hp > highest_hp:
+					highest_hp = u.hp
+					primary_target = u
+
+	var strike_pos: Vector2 = primary_target.global_position if primary_target != null else center
+	if projectile_pool != null:
+		projectile_pool.spawn_lightning_bolt(strike_pos, radius, Color("ffdf73"))
+
+	for c_var in civ.citizens:
+		if is_instance_valid(c_var):
+			var c: Citizen = c_var
+			if c.global_position.distance_to(strike_pos) <= radius + 8.0:
+				c.heal(30.0)
+
+	if primary_target != null and is_instance_valid(primary_target):
+		primary_target.stun_timer = maxf(primary_target.stun_timer, 1.5)
+		primary_target.take_damage(125.0, null)
+
+	for other_var in all_civs:
+		var other: Civilization = other_var
+		if other == null or other == civ:
+			continue
+		for u_var in other.citizens.duplicate():
+			if is_instance_valid(u_var) and u_var != primary_target:
+				var u: Citizen = u_var
+				if u.global_position.distance_to(strike_pos) <= radius:
+					u.take_damage(35.0, null)
+		if primary_target == null:
+			for b_var in other.buildings.duplicate():
+				if is_instance_valid(b_var):
+					var b: Building = b_var
+					if b.global_position.distance_to(strike_pos) <= radius + 8.0:
+						b.take_damage(45.0, null)
 
 
 func build_autosave_snapshot() -> Dictionary:

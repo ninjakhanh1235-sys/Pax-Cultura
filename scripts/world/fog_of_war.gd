@@ -114,7 +114,7 @@ func refresh_vision() -> void:
 				_fog_img.set_pixel(x, y, COLOR_UNEXPLORED)
 	_fog_tex.update(_fog_img)
 
-	# 4. Apply visibility masking to enemy units (hidden in shroud or forest ambush) & buildings
+	# 4. Apply visibility masking to enemy units (visible in discovered territory; stealthed scouts require close reveal) & buildings
 	for civ_var in all_civs:
 		var other: Civilization = civ_var
 		if other == null or other == player_civ:
@@ -123,9 +123,9 @@ func refresh_vision() -> void:
 			if is_instance_valid(u_var) and u_var is Node2D:
 				var u: Node2D = u_var
 				var u_cell: Vector2i = world_map.world_to_cell(u.global_position)
-				var vis: bool = (get_visibility(u_cell) == VisState.VISIBLE)
+				var vis: bool = (get_visibility(u_cell) != VisState.UNEXPLORED)
 				var is_stealth_u: bool = u.has_method("is_stealthed") and bool(u.call("is_stealthed"))
-				if vis and not full_vision and (is_stealth_u or world_map.is_forest_cover(u_cell)):
+				if vis and not full_vision and is_stealth_u:
 					vis = _has_player_unit_near(u.global_position, FOREST_REVEAL_DIST_PX)
 				u.visible = vis
 		for b_var in other.buildings:
@@ -145,10 +145,7 @@ func refresh_vision() -> void:
 		if is_instance_valid(a_var) and a_var is Node2D:
 			var a_node: Node2D = a_var
 			var a_cell: Vector2i = world_map.world_to_cell(a_node.global_position)
-			var a_vis: bool = (get_visibility(a_cell) == VisState.VISIBLE)
-			if a_vis and not full_vision and world_map.is_forest_cover(a_cell):
-				a_vis = _has_player_unit_near(a_node.global_position, FOREST_REVEAL_DIST_PX)
-			a_node.visible = a_vis
+			a_node.visible = (get_visibility(a_cell) != VisState.UNEXPLORED)
 
 	queue_redraw()
 

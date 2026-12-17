@@ -71,6 +71,8 @@ var _heal_aura_timer: float = 0.0
 var _heal_count_accum: int = 0
 var _priest_fp_timer: float = 0.0
 var inspired_timer: float = 0.0
+var stun_timer: float = 0.0
+var slow_timer: float = 0.0
 var _hit_flash_timer: float = 0.0
 var _hit_knock_offset: Vector2 = Vector2.ZERO
 var _anim_phase: float = 0.0
@@ -391,6 +393,15 @@ func _process(delta: float) -> void:
 	_attack_timer = maxf(0.0, _attack_timer - delta)
 	if inspired_timer > 0.0:
 		inspired_timer = maxf(0.0, inspired_timer - delta)
+	if slow_timer > 0.0:
+		slow_timer = maxf(0.0, slow_timer - delta)
+	if stun_timer > 0.0:
+		stun_timer = maxf(0.0, stun_timer - delta)
+		_anim_phase += delta * 9.0
+		if _sprite != null:
+			_sprite.position = Vector2(sin(_anim_phase * 2.5) * 1.4, 0.0)
+		queue_redraw()
+		return
 	if _spell_cast_timer > 0.0:
 		_spell_cast_timer = maxf(0.0, _spell_cast_timer - delta)
 	if _discovery_cooldown > 0.0:
@@ -455,9 +466,9 @@ func _process(delta: float) -> void:
 			_heal_aura_timer = 0.0
 			_perform_priest_heal_pulse()
 		_priest_fp_timer += delta
-		if _priest_fp_timer >= 4.0:
+		if _priest_fp_timer >= 6.0:
 			_priest_fp_timer = 0.0
-			civ.add_faith_points(2.0, "priest_prayer")
+			civ.add_faith_points(0.6, "priest_prayer")
 
 	match state:
 		State.MOVING, State.DELIVERING:
@@ -604,7 +615,8 @@ func _step_movement(delta: float) -> void:
 	var starve_mult: float = 0.70 if is_starving else 1.0
 	var cargo_mult: float = get_cargo_speed_multiplier()
 	var terrain_mult: float = get_terrain_speed_multiplier()
-	var step: float = move_speed * spd_stat_mult * fatigue_mult * starve_mult * cargo_mult * terrain_mult * (1.25 if inspired_timer > 0.0 else 1.0) * delta
+	var slow_mult: float = 0.55 if slow_timer > 0.0 else 1.0
+	var step: float = move_speed * spd_stat_mult * fatigue_mult * starve_mult * cargo_mult * terrain_mult * slow_mult * (1.25 if inspired_timer > 0.0 else 1.0) * delta
 
 	# Visible arcane trail when hauling Mana Crystals
 	if carry_amount > 0 and carry_type == "mana" and projectile_pool != null and _magic_rng.randf() < delta * 2.4:
@@ -1298,6 +1310,24 @@ func get_status_text() -> String:
 
 
 func _draw() -> void:
+	# Outlined current movement path when unit is selected
+	if is_selected and path_index < current_path.size():
+		var pts := PackedVector2Array()
+		pts.append(Vector2.ZERO)
+		for i in range(path_index, current_path.size()):
+			pts.append(to_local(current_path[i]))
+		if pts.size() >= 2:
+			var path_col: Color = Color("ffdf73", 0.92) if control_mode == ControlMode.MANUAL else Color("6bb8c9", 0.90)
+			var outline_col := Color(0.08, 0.06, 0.09, 0.85)
+			draw_polyline(pts, outline_col, 3.5, false)
+			draw_polyline(pts, path_col, 1.5, false)
+			for j in range(1, pts.size() - 1):
+				draw_circle(pts[j], 2.0, outline_col)
+				draw_circle(pts[j], 1.1, path_col)
+			var dest: Vector2 = pts[pts.size() - 1]
+			draw_circle(dest, 3.2, outline_col)
+			draw_circle(dest, 2.0, path_col)
+
 	# Grounded layered elliptical contact shadow
 	draw_set_transform(Vector2(0.0, 1.0), 0.0, Vector2(1.0, 0.45))
 	draw_circle(Vector2.ZERO, 5.5, Color(0.05, 0.05, 0.10, 0.22))
@@ -1332,6 +1362,17 @@ func _draw() -> void:
 			draw_rect(Rect2(-6, -12, 12, 2), Color("141013"), true)
 			var mp_w: float = clampf(personal_mana / max_personal_mana, 0.0, 1.0) * 10.0
 			draw_rect(Rect2(-5, -11, mp_w, 1), Color("c77dff"), true)
+
+	# Stun stars & soaked slow indicator
+	if stun_timer > 0.0:
+		var a1: float = _anim_phase * 1.4
+		for k in range(3):
+			var ang: float = a1 + float(k) * (TAU / 3.0)
+			var sx: float = cos(ang) * 4.5
+			var sy: float = -15.0 + sin(ang) * 1.8
+			draw_rect(Rect2(sx - 1.0, sy - 1.0, 2.0, 2.0), Color("ffdf73"), true)
+	elif slow_timer > 0.0:
+		draw_arc(Vector2(0.0, 0.5), 5.0, 0.0, TAU, 12, Color("67b7dc", 0.75), 1.2)
 
 
 # --- Phase 6D & 7B: Hidden 10-Stat Profile, Arcane Affinity, Personal Mana & Auto-Casting ---

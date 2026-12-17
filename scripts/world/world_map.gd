@@ -269,6 +269,32 @@ func clear_resource_cell(cell: Vector2i) -> void:
 	resource_layer.erase_cell(cell)
 
 
+func flood_cells_to_mud(center_cell: Vector2i, radius_tiles: int = 3) -> int:
+	var changed: int = 0
+	var img: Image = _terrain_data_tex.get_image() if _terrain_data_tex != null else null
+	var r2: int = radius_tiles * radius_tiles
+	for dy in range(-radius_tiles, radius_tiles + 1):
+		for dx in range(-radius_tiles, radius_tiles + 1):
+			if dx * dx + dy * dy > r2:
+				continue
+			var cell := center_cell + Vector2i(dx, dy)
+			if cell.x < 1 or cell.y < 1 or cell.x >= map_width - 1 or cell.y >= map_height - 1:
+				continue
+			var idx: int = cell.y * map_width + cell.x
+			var cur_t: int = int(terrain_grid[idx])
+			if cur_t == TerrainType.GRASS or cur_t == TerrainType.FERTILE_SOIL or cur_t == TerrainType.SAND:
+				terrain_grid[idx] = TerrainType.MUD
+				terrain_layer.set_cell(cell, 0, Vector2i(TerrainType.MUD, 0))
+				astar.set_point_weight_scale(cell, 1.8)
+				if img != null:
+					var old_c: Color = img.get_pixel(cell.x, cell.y)
+					img.set_pixel(cell.x, cell.y, Color(float(TerrainType.MUD) / 7.0, old_c.g, 0.95, 1.0))
+				changed += 1
+	if changed > 0 and img != null and _terrain_data_tex != null:
+		_terrain_data_tex.update(img)
+	return changed
+
+
 func find_best_spawn_meadow() -> Vector2i:
 	var spawns: Array[Vector2i] = find_multi_civ_spawns(1)
 	return spawns[0]

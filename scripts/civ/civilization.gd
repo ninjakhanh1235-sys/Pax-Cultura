@@ -113,7 +113,9 @@ var promote_citizen_callable: Callable
 var summon_golem_callable: Callable
 var drop_grimoire_callable: Callable
 
+const PASSIVE_KNOWLEDGE_INTERVAL: float = 8.0
 var _growth_timer: float = 0.0
+var _passive_knowledge_timer: float = 0.0
 var _next_train_archer: bool = false
 
 
@@ -156,6 +158,13 @@ func tick_civilization(delta: float) -> void:
 
 	# Continuous Food-Per-Second economy (staffed Farms produce, living biological units consume)
 	_tick_food_economy(delta)
+
+	# Small baseline passive Knowledge gain while Town Hall stands
+	if town_hall != null and is_instance_valid(town_hall) and not citizens.is_empty():
+		_passive_knowledge_timer += delta
+		if _passive_knowledge_timer >= PASSIVE_KNOWLEDGE_INTERVAL:
+			_passive_knowledge_timer -= PASSIVE_KNOWLEDGE_INTERVAL
+			deposit_resource("knowledge", 1)
 
 	# Famine drops Faith Points periodically when food is empty and net rate is negative
 	_famine_fp_timer += delta
@@ -657,7 +666,11 @@ func count_role(role_name: String) -> int:
 
 
 func get_food_surplus_threshold() -> int:
-	return maxi(30, citizens.size() * 6)
+	var desired: int = clampi(18 + citizens.size() * 2, 24, 48)
+	var food_cap: int = int(resource_caps.get("food", 50))
+	if food_cap >= 18:
+		return mini(desired, food_cap)
+	return desired
 
 
 func count_military() -> int:
@@ -1109,11 +1122,24 @@ func find_best_citizen_for_stat(stat_key: String, only_workers: bool = true) -> 
 	return best
 
 
+func get_soft_fp_threshold() -> float:
+	return 100.0 + float(get_holy_tier()) * 50.0
+
+
+func get_fp_diminishing_mult() -> float:
+	var threshold: float = get_soft_fp_threshold()
+	if faith_points <= threshold:
+		return 1.0
+	var excess_ratio: float = (faith_points - threshold) / maxf(1.0, threshold)
+	return maxf(0.15, 1.0 / (1.0 + excess_ratio * 1.5))
+
+
 func add_faith_points(amount: float, _reason: String = "") -> void:
 	if amount > 0.0:
 		var mult: float = float(alignment_state.get("fp_income_mult", 1.0))
+		mult *= get_fp_diminishing_mult()
 		if fervor_timer > 0.0:
-			mult *= 1.25
+			mult *= 1.15
 		if is_starving():
 			mult *= 0.50
 		faith_points = maxf(0.0, faith_points + amount * mult)
@@ -1124,12 +1150,12 @@ func add_faith_points(amount: float, _reason: String = "") -> void:
 
 func apply_fp_event(event_id: String) -> float:
 	var delta_fp: float = MiracleCatalog.get_fp_event_delta(event_id)
-	if is_zero_approx(delta_fp):
-		return 0.0
 	if event_id == "miracle_answered":
-		fervor_timer = maxf(fervor_timer, 15.0)
+		fervor_timer = maxf(fervor_timer, 10.0)
 	elif event_id == "heresy_cast":
 		heresy_level = clampf(heresy_level + 12.0, 0.0, 100.0)
+	if is_zero_approx(delta_fp):
+		return 0.0
 	add_faith_points(delta_fp, event_id)
 	return delta_fp
 
@@ -1148,8 +1174,8 @@ func spend_faith_points(amount: float) -> bool:
 func get_miracle_cost_mult() -> float:
 	var mult: float = float(alignment_state.get("miracle_cost_mult", 1.0))
 	if age_of_miracles_timer > 0.0:
-		mult *= 0.5
-	return maxf(0.25, mult)
+		mult *= 0.70
+	return maxf(0.50, mult)
 
 
 func is_miracle_available(miracle_id: String) -> bool:
@@ -1166,6 +1192,9 @@ func can_cast_miracle(miracle_id: String) -> bool:
 		return false
 	if get_miracle_cooldown(miracle_id) > 0.0:
 		return false
+	if miracle_id == "resurrection":
+		if recent_fallen.is_empty() or citizens.size() >= pop_cap:
+			return false
 	var cost: int = MiracleCatalog.get_effective_fp_cost(miracle_id, get_miracle_cost_mult())
 	return faith_points + 0.001 >= float(cost)
 

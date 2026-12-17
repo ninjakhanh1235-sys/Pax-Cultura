@@ -340,22 +340,22 @@ func perform_channel_tick_for(worker: Node2D) -> int:
 		civ.deposit_resource("knowledge", k_amt)
 		return k_amt
 	if building_id == "church":
-		# Church improves Faith pillar stats & generates Faith Points when staffed
-		var faith_mult: float = 1.0 + (float(worker.call("get_stat", "faith")) / 140.0 if worker.has_method("get_stat") else 0.0)
+		# Church improves Faith pillar stats & generates modest Faith Points when staffed
+		var faith_mult: float = 1.0 + (float(worker.call("get_stat", "faith")) / 200.0 if worker.has_method("get_stat") else 0.0)
 		if worker.has_method("gain_stat_xp"):
 			worker.call("gain_stat_xp", "faith", 1.6)
 			worker.call("gain_stat_xp", "charisma", 0.8)
 			worker.call("gain_stat_xp", "resolve", 0.8)
-		var fp_gain: float = 4.5 * faith_mult * (1.5 if _near_landmark_bonus else 1.0)
+		var fp_gain: float = 1.2 * faith_mult * (1.25 if _near_landmark_bonus else 1.0)
 		civ.add_faith_points(fp_gain, "church_study")
 		return roundi(fp_gain)
 	if building_id == "wayshrine":
-		var faith_m: float = 1.0 + (float(worker.call("get_stat", "faith")) / 160.0 if worker.has_method("get_stat") else 0.0)
+		var faith_m: float = 1.0 + (float(worker.call("get_stat", "faith")) / 220.0 if worker.has_method("get_stat") else 0.0)
 		if worker.has_method("gain_stat_xp"):
 			worker.call("gain_stat_xp", "faith", 0.9)
-		var fp_s: float = 3.5 * faith_m * (1.5 if _near_landmark_bonus else 1.0)
+		var fp_s: float = 0.9 * faith_m * (1.25 if _near_landmark_bonus else 1.0)
 		civ.add_faith_points(fp_s, "wayshrine_prayer")
-		civ.deposit_resource("devotion", 2)
+		civ.deposit_resource("devotion", 1)
 		return roundi(fp_s)
 	if building_id == "arcane_obelisk":
 		var mag_bonus: int = 1 if (worker.has_method("get_stat") and float(worker.call("get_stat", "magic_aptitude")) >= 60.0) else 0
@@ -379,7 +379,8 @@ func perform_channel_tick_for(worker: Node2D) -> int:
 	if building_id == "library":
 		if worker.has_method("gain_stat_xp"):
 			worker.call("gain_stat_xp", "intelligence", 0.8)
-		var amt: int = perform_channel_tick()
+		var amt: int = 1
+		civ.deposit_resource("knowledge", amt)
 		if worker.has_method("is_magic_capable") and bool(worker.call("is_magic_capable")):
 			sync_wizard_with_library(worker)
 		return amt
@@ -470,12 +471,12 @@ func perform_channel_tick() -> int:
 	if not is_constructed or civ == null or channel_currency.is_empty():
 		return 0
 	if channel_currency == "faith":
-		civ.add_faith_points(4.0, "pray")
-		return 4
-	var amt: int = 2
+		civ.add_faith_points(1.3, "pray")
+		return 1
+	var amt: int = 1 if channel_currency == "knowledge" else 2
 	civ.deposit_resource(channel_currency, amt)
 	if channel_currency == "devotion":
-		civ.add_faith_points(3.0, "pray")
+		civ.add_faith_points(0.9, "pray")
 	return amt
 
 
