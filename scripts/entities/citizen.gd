@@ -1180,6 +1180,23 @@ func issue_move_order(goal_cell: Vector2i) -> void:
 	queue_redraw()
 
 
+func append_move_waypoint(goal_cell: Vector2i) -> void:
+	# If not currently walking a manual move path, start a fresh path directly
+	if control_mode != ControlMode.MANUAL or manual_order_type != "move" or state != State.MOVING or path_index >= current_path.size():
+		issue_move_order(goal_cell)
+		return
+	var tail_world: Vector2 = current_path[current_path.size() - 1]
+	var extra_pts: PackedVector2Array = world_map.find_world_path(tail_world, goal_cell)
+	if extra_pts.is_empty():
+		return
+	var start_i: int = 1 if (extra_pts.size() > 1 and tail_world.distance_to(extra_pts[0]) < 4.0) else 0
+	for i in range(start_i, extra_pts.size()):
+		current_path.append(extra_pts[i])
+	target_cell = goal_cell
+	manual_hold_timer = 0.0
+	queue_redraw()
+
+
 func issue_harvest_order(res_cell: Vector2i, res_key: String) -> void:
 	_release_claim()
 	target_building = null
