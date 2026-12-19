@@ -16,7 +16,10 @@ signal cancel_build_requested
 signal train_unit_role_requested(role_id: String)
 signal unlock_node_requested(node_id: String)
 signal recruit_specialist_requested(spec_role: String)
+const ResearchBubbleMapScript = preload("res://scripts/ui/research_bubble_map.gd")
+
 signal research_tech_requested(tech_id: String)
+@warning_ignore("unused_signal")
 signal advance_era_requested
 signal miracle_selected(miracle_id: String)
 signal spell_selected(spell_id: String)
@@ -28,6 +31,7 @@ signal minimap_jump_requested(world_pos: Vector2)
 signal force_council_requested
 signal gemini_settings_saved(enabled: bool, api_key: String, endpoint_url: String, preset: String, interval_sec: float)
 signal gemini_test_requested
+signal update_download_requested(apk_url: String, release_url: String)
 signal radial_action_requested(action_id: String, world_pos: Vector2)
 
 var minimap: MinimapWidget
@@ -79,11 +83,22 @@ var _miracles_header_label: Label
 var _miracle_buttons: Dictionary = {} # miracle_id -> Button
 
 var _era_tree_drawer: PanelContainer
-var _era_tree_graph: EraTreeGraph
 var _era_header_label: Label
 var _era_alignment_label: Label
-var _era_advance_btn: Button
-var _era_tech_buttons: Dictionary = {} # tech_id -> Button
+@warning_ignore("unused_private_class_variable")
+var _era_tech_buttons: Dictionary = {} # preserved for compatibility
+var _research_bubble_map: ResearchBubbleMapScript
+var _selected_bubble_tech_id: String = ""
+var _bubble_info_title: Label
+var _bubble_info_desc: Label
+var _bubble_info_bar: ProgressBar
+var _bubble_info_action_btn: Button
+
+var _update_modal: PanelContainer
+var _update_title_label: Label
+var _update_notes_label: Label
+var _pending_apk_url: String = ""
+var _pending_release_url: String = ""
 
 var _barracks_panel: PanelContainer
 var _barracks_title_label: Label
@@ -392,7 +407,18 @@ func _refresh_dynamic_labels() -> void:
 		_stone_label.text = "%d" % int(s.get("stone", 0))
 	if _ore_label != null:
 		_ore_label.text = "%d" % int(s.get("ore", 0))
-	_know_label.text = "%d" % int(s.get("knowledge", 0))
+	_know_label.text = "%.1f/s" % _civ_ref.get_research_rate_per_sec()
+	if _eras_toggle_btn != null:
+		if not _civ_ref.active_research_id.is_empty():
+			var pct: int = roundi(_civ_ref.get_research_progress_ratio(_civ_ref.active_research_id) * 100.0)
+			_eras_toggle_btn.text = "Research\n%d%%" % pct
+			_style_button(_eras_toggle_btn, Color("4fd1b5"), Color("141013"))
+		elif not _civ_ref.discovered_ideas.is_empty():
+			_eras_toggle_btn.text = "Research\nNEW (%d)" % _civ_ref.discovered_ideas.size()
+			_style_button(_eras_toggle_btn, Color("ffdf73"), Color("141013"))
+		else:
+			_eras_toggle_btn.text = "Research"
+			_style_button(_eras_toggle_btn, Color("284b63"), Color("f2efe9"))
 	if _fp_label != null:
 		var ferv: String = "*" if _civ_ref.fervor_timer > 0.0 else ""
 		_fp_label.text = "%d%s" % [int(floorf(_civ_ref.faith_points)), ferv]
@@ -630,15 +656,17 @@ func _refresh_era_tree_drawer() -> void:
 		return
 	var cur_era: String = _civ_ref.current_era
 	var era_def: Dictionary = EraCatalog.get_era_def(cur_era)
-	var done_in_era: int = EraCatalog.count_researched_in_era(cur_era, _civ_ref.researched_techs)
-	var cost_mult: float = float(_civ_ref.alignment_state.get("tech_cost_mult", 1.0))
-	var know: int = int(_civ_ref.stockpiles.get("knowledge", 0))
+	var avg_int: int = roundi(_civ_ref.get_average_intelligence())
+	var sch_n: int = _civ_ref.count_buildings("school", false)
+	var lib_n: int = _civ_ref.count_buildings("library", false)
+	var rate: float = _civ_ref.get_research_rate_per_sec()
 
 	if _era_header_label != null:
-		_era_header_label.text = "Tech Tree — %s (%d/4 Techs | Unit Tier: %s)" % [
+		_era_header_label.text = "Research Map — %s  ·  %d Discovered  ·  %d Ideas  ·  Speed: %.1f/s" % [
 			str(era_def.get("name", cur_era.capitalize())),
-			done_in_era,
-			str(era_def.get("unit_tier_name", "Soldier")),
+			_civ_ref.researched_techs.size(),
+			_civ_ref.discovered_ideas.size(),
+			rate,
 		]
 
 	if _era_alignment_label != null:
@@ -646,29 +674,115 @@ func _refresh_era_tree_drawer() -> void:
 		var t_pct: int = roundi(float(al.get("tech_ratio", 0.33)) * 100.0)
 		var f_pct: int = roundi(float(al.get("faith_ratio", 0.33)) * 100.0)
 		var m_pct: int = roundi(float(al.get("magic_ratio", 0.33)) * 100.0)
-		var purity_s: String = str(al.get("purity", ""))
-		var tag: String = " | Purity: %s" % purity_s.capitalize() if not purity_s.is_empty() else ""
-		_era_alignment_label.text = "Path: Tech %d%% · Faith %d%% · Magic %d%%%s" % [t_pct, f_pct, m_pct, tag]
+		var syn_list: Array = al.get("synergies", [])
+		var syn_tag: String = ""
+		if not syn_list.is_empty():
+			var pretty: Array[String] = []
+			for sv in syn_list:
+				pretty.append(str(sv).replace("_", " ").capitalize())
+			syn_tag = "  |  Synergies: %s" % ", ".join(pretty)
+		_era_alignment_label.text = "Avg INT: %d · Schools: %d · Libraries: %d  |  Mix: T%d%% F%d%% M%d%%%s" % [
+			avg_int, sch_n, lib_n, t_pct, f_pct, m_pct, syn_tag
+		]
 
-	if _era_advance_btn != null:
-		var next_era: String = EraCatalog.get_next_era(cur_era)
-		if next_era.is_empty():
-			_era_advance_btn.text = "Max Era Reached"
-			_era_advance_btn.disabled = true
-			_style_button(_era_advance_btn, Color("3e7343"), Color("ffdf73"))
-		else:
-			var next_def: Dictionary = EraCatalog.get_era_def(next_era)
-			var adv_cost: int = EraCatalog.get_effective_advance_cost(next_era, cost_mult)
-			var can_adv: bool = EraCatalog.can_advance_era(cur_era, _civ_ref.researched_techs, know, cost_mult)
-			_era_advance_btn.text = "Advance -> %s (%dK)" % [str(next_def["name"]), adv_cost]
-			_era_advance_btn.disabled = not can_adv
-			if can_adv:
-				_style_button(_era_advance_btn, Color("4fd1b5"), Color("141013"))
-			else:
-				_style_button(_era_advance_btn, Color("284b63"), Color("8b939c"))
+	# Auto-focus the active project (or first sparked idea) if nothing valid is selected
+	if not _selected_bubble_tech_id.is_empty():
+		var still_visible: bool = _civ_ref.has_tech(_selected_bubble_tech_id) or _civ_ref.discovered_ideas.has(_selected_bubble_tech_id)
+		if not still_visible:
+			_selected_bubble_tech_id = ""
+	if _selected_bubble_tech_id.is_empty():
+		if not _civ_ref.active_research_id.is_empty() and _civ_ref.discovered_ideas.has(_civ_ref.active_research_id):
+			_selected_bubble_tech_id = _civ_ref.active_research_id
+		elif not _civ_ref.discovered_ideas.is_empty():
+			var first_ids: Array = _civ_ref.discovered_ideas.keys()
+			first_ids.sort()
+			_selected_bubble_tech_id = str(first_ids[0])
 
-	if _era_tree_graph != null:
-		_era_tree_graph.refresh_for_civ(_civ_ref)
+	if _research_bubble_map != null:
+		_research_bubble_map.selected_tech_id = _selected_bubble_tech_id
+		_research_bubble_map.refresh_for_civ(_civ_ref)
+
+	_refresh_bubble_inspector()
+
+
+func _refresh_bubble_inspector() -> void:
+	if _civ_ref == null or _bubble_info_title == null or _bubble_info_desc == null or _bubble_info_bar == null or _bubble_info_action_btn == null:
+		return
+
+	if _selected_bubble_tech_id.is_empty() or not EraCatalog.has_tech(_selected_bubble_tech_id):
+		var done_n: int = _civ_ref.researched_techs.size()
+		var idea_n: int = _civ_ref.discovered_ideas.size()
+		_bubble_info_title.text = "Research Constellation  ·  %d Completed  ·  %d Waiting Ideas" % [done_n, idea_n]
+		_bubble_info_desc.text = "Drag to pan, scroll or use +/- to zoom, and tap any bubble to inspect. Tap a sparked idea twice (or click Research) to focus research on it."
+		_bubble_info_bar.visible = false
+		_bubble_info_action_btn.visible = false
+		return
+
+	var tid: String = _selected_bubble_tech_id
+	var tdef: Dictionary = EraCatalog.get_tech_def(tid)
+	var t_name: String = str(tdef.get("name", tid))
+	var rate: float = _civ_ref.get_research_rate_per_sec()
+	var cost_mult: float = float(_civ_ref.alignment_state.get("tech_cost_mult", 1.0))
+	var req_w: float = EraCatalog.get_research_work_required(tid, cost_mult)
+	var cur_w: float = float(_civ_ref.research_progress.get(tid, 0.0))
+	var pct: float = clampf((cur_w / maxf(1.0, req_w)) * 100.0, 0.0, 100.0)
+	var is_done: bool = _civ_ref.has_tech(tid)
+	var is_active: bool = (_civ_ref.active_research_id == tid)
+
+	_bubble_info_desc.text = _format_tech_detail_line(tdef)
+	_bubble_info_action_btn.visible = true
+
+	if is_done:
+		_bubble_info_title.text = "%s  ·  Completed" % t_name
+		_bubble_info_bar.visible = false
+		_bubble_info_action_btn.text = "Done"
+		_bubble_info_action_btn.disabled = true
+		_style_button(_bubble_info_action_btn, Color("2e5a36"), Color("ffdf73"))
+	elif is_active:
+		var eta_sec: int = maxi(1, ceili((req_w - cur_w) / maxf(0.1, rate)))
+		var eta_mins: int = floori(float(eta_sec) / 60.0)
+		var eta_str: String = "%dm %ds" % [eta_mins, eta_sec % 60] if eta_mins > 0 else "%ds" % eta_sec
+		_bubble_info_title.text = "%s  ·  Active  (%d/%d · %d%% · ~%s)" % [t_name, int(floorf(cur_w)), int(ceilf(req_w)), roundi(pct), eta_str]
+		_bubble_info_bar.value = pct
+		_bubble_info_bar.visible = true
+		_bubble_info_action_btn.text = "Pause"
+		_bubble_info_action_btn.disabled = false
+		_style_button(_bubble_info_action_btn, Color("576069"), Color("f2efe9"))
+	else:
+		var meta: Dictionary = _civ_ref.discovered_ideas.get(tid, {})
+		var trig_s: String = EraCatalog.describe_trigger(str(meta.get("trigger", "")))
+		var saved_tag: String = "  ·  Saved %d%%" % roundi(pct) if cur_w > 0.5 else ""
+		_bubble_info_title.text = "%s  ·  Sparked from %s%s" % [t_name, trig_s, saved_tag]
+		_bubble_info_bar.value = pct
+		_bubble_info_bar.visible = (cur_w > 0.5)
+		_bubble_info_action_btn.text = "Resume" if cur_w > 0.5 else "Research"
+		_bubble_info_action_btn.disabled = false
+		_style_button(_bubble_info_action_btn, Color("4fd1b5"), Color("141013"))
+
+
+func _format_tech_detail_line(tdef: Dictionary) -> String:
+	var parts: Array[String] = [str(tdef.get("summary", ""))]
+	var b_list: Array = tdef.get("unlocks_buildings", [])
+	var u_list: Array = tdef.get("unlocks_units", [])
+	var unlock_tags: Array[String] = []
+	if not b_list.is_empty():
+		var b_names: Array[String] = []
+		for b_id_var in b_list:
+			var bdef: Dictionary = BuildingCatalog.get_def(str(b_id_var))
+			b_names.append(str(bdef.get("name", str(b_id_var).capitalize())))
+		unlock_tags.append("Buildings: " + ", ".join(b_names))
+	if not u_list.is_empty():
+		var u_names: Array[String] = []
+		for u_id_var in u_list:
+			u_names.append(str(u_id_var).replace("_", " ").capitalize())
+		unlock_tags.append("Units: " + ", ".join(u_names))
+	if not unlock_tags.is_empty():
+		parts.append(" | ".join(unlock_tags))
+	return "\n".join(parts)
+
+
+func _refresh_era_tech_inspector() -> void:
+	_refresh_era_tree_drawer()
 
 
 func _refresh_grimoire_drawer() -> void:
@@ -1341,7 +1455,7 @@ func _build_ui() -> void:
 	cancel_build_btn.pressed.connect(func() -> void: cancel_build_requested.emit())
 	pl_hbox.add_child(cancel_build_btn)
 
-	# --- SCROLLABLE 6-ERA TECH TREE DRAWER ---
+	# --- ORGANIC EUREKA RESEARCH JOURNAL DRAWER ---
 	_era_tree_drawer = _make_panel(Color("1b2632"), Color("4fd1b5"))
 	_era_tree_drawer.visible = false
 	root_vbox.add_child(_era_tree_drawer)
@@ -1351,37 +1465,104 @@ func _build_ui() -> void:
 	_era_tree_drawer.add_child(era_vbox)
 
 	var era_hdr := HBoxContainer.new()
-	era_hdr.add_theme_constant_override("separation", 8)
+	era_hdr.add_theme_constant_override("separation", 6)
 	era_vbox.add_child(era_hdr)
 
 	var era_titles := VBoxContainer.new()
 	era_titles.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	era_hdr.add_child(era_titles)
 
-	_era_header_label = _make_label("Era Tree — Stone Age (0/4 Techs)", Color("4fd1b5"), 14)
-	_era_alignment_label = _make_label("Path: Tech 33% · Faith 33% · Magic 33%", Color("c2c7cc"), 12)
+	_era_header_label = _make_label("Research Map — Stone Age · 0 Discovered", Color("4fd1b5"), 14)
+	_era_alignment_label = _make_label("Avg INT: 50 · Schools: 0 · Libraries: 0", Color("c2c7cc"), 11)
 	era_titles.add_child(_era_header_label)
 	era_titles.add_child(_era_alignment_label)
 
-	_era_advance_btn = _make_thumb_button("Advance -> Bronze Age (35K)", Vector2(220, 42), Color("284b63"))
-	_era_advance_btn.pressed.connect(func() -> void: advance_era_requested.emit())
-	era_hdr.add_child(_era_advance_btn)
+	var zoom_out_btn := _make_thumb_button("-", Vector2(36, 36), Color("24384a"))
+	zoom_out_btn.tooltip_text = "Zoom Out"
+	zoom_out_btn.pressed.connect(func() -> void:
+		if _research_bubble_map != null:
+			_research_bubble_map.zoom_by(1.0 / 1.18)
+	)
+	era_hdr.add_child(zoom_out_btn)
 
-	var era_close_btn := _make_thumb_button("Close", Vector2(72, 42), Color("576069"))
+	var zoom_in_btn := _make_thumb_button("+", Vector2(36, 36), Color("24384a"))
+	zoom_in_btn.tooltip_text = "Zoom In"
+	zoom_in_btn.pressed.connect(func() -> void:
+		if _research_bubble_map != null:
+			_research_bubble_map.zoom_by(1.18)
+	)
+	era_hdr.add_child(zoom_in_btn)
+
+	var fit_btn := _make_thumb_button("Fit", Vector2(48, 36), Color("284b63"))
+	fit_btn.tooltip_text = "Center & Fit All Discovered Bubbles"
+	fit_btn.pressed.connect(func() -> void:
+		if _research_bubble_map != null:
+			_research_bubble_map.center_and_fit()
+	)
+	era_hdr.add_child(fit_btn)
+
+	var era_close_btn := _make_thumb_button("Close", Vector2(68, 36), Color("576069"))
 	era_close_btn.pressed.connect(func() -> void: _era_tree_drawer.visible = false)
 	era_hdr.add_child(era_close_btn)
 
-	var era_scroll := ScrollContainer.new()
-	era_scroll.custom_minimum_size = Vector2(0, 260)
-	era_scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
-	era_vbox.add_child(era_scroll)
+	# Interactive expanding Research Bubble Map centerpiece
+	_research_bubble_map = ResearchBubbleMapScript.new()
+	_research_bubble_map.name = "ResearchBubbleMap"
+	_research_bubble_map.custom_minimum_size = Vector2(0, 275)
+	_research_bubble_map.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_research_bubble_map.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_research_bubble_map.bubble_selected.connect(func(tid: String) -> void:
+		_selected_bubble_tech_id = tid
+		_refresh_bubble_inspector()
+	)
+	_research_bubble_map.research_requested.connect(func(tid: String) -> void:
+		research_tech_requested.emit(tid)
+	)
+	era_vbox.add_child(_research_bubble_map)
 
-	_era_tree_graph = EraTreeGraph.new()
-	_era_tree_graph.name = "EraTreeGraph"
-	_era_tree_graph.tech_clicked.connect(func(t_id: String) -> void: research_tech_requested.emit(t_id))
-	_era_tree_graph.advance_era_clicked.connect(func() -> void: advance_era_requested.emit())
-	era_scroll.add_child(_era_tree_graph)
-	_era_tech_buttons = _era_tree_graph.tech_buttons
+	# Compact bottom inspector bar for the selected bubble
+	var info_panel := _make_panel(Color("141b24"), Color("385a70"))
+	era_vbox.add_child(info_panel)
+
+	var info_vbox := VBoxContainer.new()
+	info_vbox.add_theme_constant_override("separation", 4)
+	info_panel.add_child(info_vbox)
+
+	var info_row := HBoxContainer.new()
+	info_row.add_theme_constant_override("separation", 8)
+	info_vbox.add_child(info_row)
+
+	var info_txt := VBoxContainer.new()
+	info_txt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	info_txt.add_theme_constant_override("separation", 2)
+	info_row.add_child(info_txt)
+
+	_bubble_info_title = _make_label("Research Constellation", Color("ffdf73"), 13)
+	_bubble_info_desc = _make_label("Tap any discovered bubble to view details or start research.", Color("d6dde5"), 11)
+	_bubble_info_desc.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	info_txt.add_child(_bubble_info_title)
+	info_txt.add_child(_bubble_info_desc)
+
+	_bubble_info_action_btn = _make_thumb_button("Research", Vector2(104, 38), Color("4fd1b5"))
+	_bubble_info_action_btn.visible = false
+	_bubble_info_action_btn.pressed.connect(func() -> void:
+		if _civ_ref == null or _selected_bubble_tech_id.is_empty():
+			return
+		if _civ_ref.active_research_id == _selected_bubble_tech_id:
+			research_tech_requested.emit("")
+		elif _civ_ref.discovered_ideas.has(_selected_bubble_tech_id):
+			research_tech_requested.emit(_selected_bubble_tech_id)
+	)
+	info_row.add_child(_bubble_info_action_btn)
+
+	_bubble_info_bar = ProgressBar.new()
+	_bubble_info_bar.min_value = 0.0
+	_bubble_info_bar.max_value = 100.0
+	_bubble_info_bar.value = 0.0
+	_bubble_info_bar.custom_minimum_size = Vector2(0, 12)
+	_bubble_info_bar.show_percentage = false
+	_bubble_info_bar.visible = false
+	info_vbox.add_child(_bubble_info_bar)
 
 	# --- COLLAPSIBLE GRIMOIRE DRAWER ---
 	_grimoire_drawer = _make_panel(Color("1b2632"), Color("e68cf7"))
@@ -1612,7 +1793,7 @@ func _build_ui() -> void:
 	)
 	left_hbox.add_child(_build_toggle_btn)
 
-	_eras_toggle_btn = _make_thumb_button("Tech Tree", Vector2(96, 48), Color("4fd1b5"))
+	_eras_toggle_btn = _make_thumb_button("Research", Vector2(100, 48), Color("4fd1b5"))
 	_style_button(_eras_toggle_btn, Color("4fd1b5"), Color("141013"))
 	_eras_toggle_btn.pressed.connect(func() -> void:
 		var open_next: bool = not _era_tree_drawer.visible
@@ -1620,6 +1801,8 @@ func _build_ui() -> void:
 		_era_tree_drawer.visible = open_next
 		if open_next:
 			_refresh_era_tree_drawer()
+			if _research_bubble_map != null:
+				_research_bubble_map.call_deferred("center_and_fit")
 	)
 	left_hbox.add_child(_eras_toggle_btn)
 
@@ -1776,6 +1959,65 @@ func _build_ui() -> void:
 	radial_menu.action_selected.connect(_on_radial_action_selected)
 	add_child(radial_menu)
 
+	# Auto-Update Available Modal (GitHub Releases APK)
+	_update_modal = _make_panel(Color("141b24"), Color("4fd1b5"))
+	_update_modal.visible = false
+	_update_modal.set_anchors_preset(Control.PRESET_CENTER)
+	_update_modal.custom_minimum_size = Vector2(440, 210)
+	_update_modal.offset_left = -220.0
+	_update_modal.offset_right = 220.0
+	_update_modal.offset_top = -105.0
+	_update_modal.offset_bottom = 105.0
+	add_child(_update_modal)
+
+	var upd_vbox := VBoxContainer.new()
+	upd_vbox.add_theme_constant_override("separation", 8)
+	_update_modal.add_child(upd_vbox)
+
+	_update_title_label = _make_label("Update Available!", Color("ffdf73"), 16)
+	upd_vbox.add_child(_update_title_label)
+
+	_update_notes_label = _make_label("A newer version of Pax Cultura is ready to install.", Color("d6dde5"), 12)
+	_update_notes_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_update_notes_label.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	upd_vbox.add_child(_update_notes_label)
+
+	var upd_btns := HBoxContainer.new()
+	upd_btns.add_theme_constant_override("separation", 8)
+	upd_vbox.add_child(upd_btns)
+
+	var upd_dl_btn := _make_thumb_button("Download & Install", Vector2(168, 42), Color("4fd1b5"))
+	_style_button(upd_dl_btn, Color("4fd1b5"), Color("141013"))
+	upd_dl_btn.pressed.connect(func() -> void:
+		update_download_requested.emit(_pending_apk_url, _pending_release_url)
+		_update_modal.visible = false
+	)
+	upd_btns.add_child(upd_dl_btn)
+
+	var upd_rel_btn := _make_thumb_button("View Release", Vector2(118, 42), Color("284b63"))
+	upd_rel_btn.pressed.connect(func() -> void:
+		update_download_requested.emit("", _pending_release_url)
+		_update_modal.visible = false
+	)
+	upd_btns.add_child(upd_rel_btn)
+
+	var upd_later_btn := _make_thumb_button("Later", Vector2(78, 42), Color("576069"))
+	upd_later_btn.pressed.connect(func() -> void: _update_modal.visible = false)
+	upd_btns.add_child(upd_later_btn)
+
+
+func show_update_available_modal(latest_version: String, release_notes: String, apk_url: String, release_url: String) -> void:
+	_pending_apk_url = apk_url
+	_pending_release_url = release_url
+	var cur_v: String = str(ProjectSettings.get_setting("application/config/version", "0.6.0"))
+	if _update_title_label != null:
+		_update_title_label.text = "Update Available: v%s (Current: v%s)" % [latest_version, cur_v]
+	if _update_notes_label != null:
+		var trimmed: String = release_notes.substr(0, 260) + ("…" if release_notes.length() > 260 else "")
+		_update_notes_label.text = trimmed if not trimmed.is_empty() else "Tap Download & Install to grab the latest Android APK from GitHub."
+	if _update_modal != null:
+		_update_modal.visible = true
+
 
 func open_radial_menu(screen_pos: Vector2, world_pos: Vector2, has_selection: bool, over_workplace: bool) -> void:
 	if radial_menu == null:
@@ -1818,6 +2060,8 @@ func _on_radial_action_selected(action_id: String, world_pos: Vector2) -> void:
 			_close_all_drawers()
 			_era_tree_drawer.visible = true
 			_refresh_era_tree_drawer()
+			if _research_bubble_map != null:
+				_research_bubble_map.call_deferred("center_and_fit")
 		"open_grimoire":
 			_close_all_drawers()
 			_grimoire_drawer.visible = true

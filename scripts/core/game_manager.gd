@@ -10,6 +10,7 @@ const WORLD_MAP_SCENE: PackedScene = preload("res://scenes/world/WorldMap.tscn")
 const CITIZEN_SCENE: PackedScene = preload("res://scenes/entities/Citizen.tscn")
 const BUILDING_SCENE: PackedScene = preload("res://scenes/entities/Building.tscn")
 const GAME_HUD_SCENE: PackedScene = preload("res://scenes/ui/GameHUD.tscn")
+const AppUpdaterScript = preload("res://scripts/core/app_updater.gd")
 
 @export var player_starting_citizens: int = 4
 @export var rival_starting_citizens: int = 4
@@ -23,6 +24,7 @@ var input_controller: TouchInputController
 var hud: GameHUD
 var autosave_lifecycle: AutosaveLifecycle
 var gemini_commander: GeminiCommander
+var app_updater: AppUpdaterScript
 
 var player_civ: Civilization
 var all_civs: Array = []
@@ -127,6 +129,13 @@ func _ready() -> void:
 	gemini_commander.status_changed.connect(hud.set_ai_status_badge)
 	gemini_commander.proclamation_issued.connect(_on_proclamation_issued)
 	gemini_commander.test_connection_finished.connect(hud.set_gemini_test_result)
+
+	app_updater = AppUpdaterScript.new()
+	app_updater.name = "AppUpdater"
+	add_child(app_updater)
+	app_updater.update_available.connect(hud.show_update_available_modal)
+	hud.update_download_requested.connect(app_updater.open_update_download)
+	app_updater.call_deferred("check_for_updates")
 
 	start_new_island(initial_seed)
 	hud.sync_gemini_settings(gemini_commander.get_settings_dict())
@@ -287,6 +296,7 @@ func _create_civ(c_id: String, c_name: String, color: Color, home_cell: Vector2i
 	civ.summon_golem_callable = Callable(self, "summon_golem_for_civ")
 	civ.drop_grimoire_callable = Callable(self, "spawn_dropped_grimoire")
 	civ.chronicle_notice.connect(_on_civ_chronicle_notice)
+	civ.eureka_sparked.connect(_on_civ_eureka_sparked)
 	all_civs.append(civ)
 
 	place_building(civ, "town_hall", home_cell, true)
@@ -766,6 +776,9 @@ func build_autosave_snapshot() -> Dictionary:
 			"active_synergies": civ.active_synergies.duplicate(),
 			"current_era": civ.current_era,
 			"researched_techs": civ.researched_techs.keys(),
+			"discovered_ideas": civ.discovered_ideas.duplicate(true),
+			"active_research_id": civ.active_research_id,
+			"research_progress": civ.research_progress.duplicate(),
 			"faith_points": roundf(civ.faith_points),
 			"spell_archive": civ.spell_archive.duplicate(true),
 			"lost_lore": civ.lost_lore.duplicate(true),
@@ -840,7 +853,17 @@ func _on_recruit_specialist_requested(spec_role: String) -> void:
 
 func _on_research_tech_requested(tech_id: String) -> void:
 	if player_civ != null:
-		player_civ.research_tech(tech_id)
+		if tech_id.is_empty():
+			player_civ.pause_active_research()
+		else:
+			player_civ.set_active_research(tech_id)
+
+
+func _on_civ_eureka_sparked(civ: Civilization, _tech_id: String, citizen: Node2D, _trigger_action: String) -> void:
+	if civ == player_civ and projectile_pool != null:
+		var pos: Vector2 = citizen.global_position if is_instance_valid(citizen) else civ.get_drop_off_world_pos()
+		projectile_pool.spawn_burst(pos, 26.0, Color("ffdf73"))
+		projectile_pool.spawn_rising_motes(pos, 22.0, Color("ffdf73"), "spark", 14)
 
 
 func _on_advance_era_requested() -> void:
@@ -1105,6 +1128,9 @@ func check_ancient_ruin_pickups() -> int:
 				break
 		if finder != null:
 			ruin.explore_by(finder, projectile_pool)
+			var finder_civ: Civilization = finder.get("civ")
+			if finder_civ != null:
+				finder_civ.record_eureka_action("explore_ruin", finder)
 			explored_now += 1
 	return explored_now
 

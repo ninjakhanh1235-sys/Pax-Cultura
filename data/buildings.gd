@@ -133,7 +133,6 @@ const BUILDINGS: Dictionary = {
 		"passive_currency": "knowledge",
 		"passive_yield": 1,
 		"passive_interval": 6.0,
-		"requires_tech": "stoneworking",
 		"appraises_pillar": "tech",
 	},
 	"church": {

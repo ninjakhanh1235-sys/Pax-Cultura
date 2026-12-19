@@ -319,6 +319,7 @@ func perform_channel_tick_for(worker: Node2D) -> int:
 		if worker.has_method("gain_stat_xp"):
 			worker.call("gain_stat_xp", "strength", 0.4)
 			worker.call("gain_stat_xp", "endurance", 0.5)
+		civ.record_eureka_action("farm_work", worker)
 		return 1
 	if building_id == "lumber_camp":
 		var str_bonus: int = 1 if (worker.has_method("get_stat") and float(worker.call("get_stat", "strength")) >= 65.0) else 0
@@ -338,6 +339,7 @@ func perform_channel_tick_for(worker: Node2D) -> int:
 			worker.call("gain_stat_xp", "speed", 0.6)
 		var k_amt: int = 3 + int_bonus
 		civ.deposit_resource("knowledge", k_amt)
+		civ.record_eureka_action("study_school", worker)
 		return k_amt
 	if building_id == "church":
 		# Church improves Faith pillar stats & generates modest Faith Points when staffed
@@ -348,6 +350,7 @@ func perform_channel_tick_for(worker: Node2D) -> int:
 			worker.call("gain_stat_xp", "resolve", 0.8)
 		var fp_gain: float = 1.2 * faith_mult * (1.25 if _near_landmark_bonus else 1.0)
 		civ.add_faith_points(fp_gain, "church_study")
+		civ.record_eureka_action("pray_faith", worker)
 		return roundi(fp_gain)
 	if building_id == "wayshrine":
 		var faith_m: float = 1.0 + (float(worker.call("get_stat", "faith")) / 220.0 if worker.has_method("get_stat") else 0.0)
@@ -356,6 +359,7 @@ func perform_channel_tick_for(worker: Node2D) -> int:
 		var fp_s: float = 0.9 * faith_m * (1.25 if _near_landmark_bonus else 1.0)
 		civ.add_faith_points(fp_s, "wayshrine_prayer")
 		civ.deposit_resource("devotion", 1)
+		civ.record_eureka_action("pray_faith", worker)
 		return roundi(fp_s)
 	if building_id == "arcane_obelisk":
 		var mag_bonus: int = 1 if (worker.has_method("get_stat") and float(worker.call("get_stat", "magic_aptitude")) >= 60.0) else 0
@@ -373,7 +377,9 @@ func perform_channel_tick_for(worker: Node2D) -> int:
 			if worker.has_method("train_affinity"):
 				worker.call("train_affinity", 6.0)
 			civ.record_path_investment("magic", 4.0)
+			civ.record_eureka_action("cast_spell", worker)
 			return 1
+		civ.record_eureka_action("cast_spell", worker)
 		var invented: Dictionary = run_magic_experiment(worker, false)
 		return 1 if not invented.is_empty() else 0
 	if building_id == "library":
@@ -381,6 +387,7 @@ func perform_channel_tick_for(worker: Node2D) -> int:
 			worker.call("gain_stat_xp", "intelligence", 0.8)
 		var amt: int = 1
 		civ.deposit_resource("knowledge", amt)
+		civ.record_eureka_action("study_library", worker)
 		if worker.has_method("is_magic_capable") and bool(worker.call("is_magic_capable")):
 			sync_wizard_with_library(worker)
 		return amt
@@ -729,6 +736,7 @@ func try_process_train_queue() -> bool:
 			civ.promote_citizen_callable.call(cand, r_id)
 			trained_any = true
 	if trained_any:
+		civ.record_eureka_action("train_military", null)
 		civ.stockpiles_changed.emit(civ)
 	return trained_any
 

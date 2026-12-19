@@ -70,6 +70,7 @@ var _attack_timer: float = 0.0
 var _heal_aura_timer: float = 0.0
 var _heal_count_accum: int = 0
 var _priest_fp_timer: float = 0.0
+var _explore_eureka_timer: float = 0.0
 var inspired_timer: float = 0.0
 var stun_timer: float = 0.0
 var slow_timer: float = 0.0
@@ -476,6 +477,11 @@ func _process(delta: float) -> void:
 			_anim_phase += delta * 12.0
 			if _sprite != null:
 				_sprite.position = Vector2(0.0, -absf(sin(_anim_phase)) * 1.5)
+			if state == State.MOVING and civ != null:
+				_explore_eureka_timer += delta
+				if _explore_eureka_timer >= 4.5:
+					_explore_eureka_timer = 0.0
+					civ.record_eureka_action("explore_tile", self)
 		State.HARVESTING:
 			_action_timer += delta
 			_anim_phase += delta * 10.0
@@ -600,6 +606,8 @@ func _perform_priest_heal_pulse() -> void:
 					civ.deposit_resource("devotion", 1)
 				if healed_n >= 3:
 					break
+	if healed_n > 0:
+		civ.record_eureka_action("heal_unit", self)
 
 
 func _step_movement(delta: float) -> void:
@@ -657,21 +665,30 @@ func _step_fighting(delta: float) -> void:
 		if _attack_timer <= 0.0:
 			_attack_timer = attack_cooldown
 			trigger_attack_animation(to_target)
+			var is_hunt: bool = is_instance_valid(combat_target) and combat_target.is_in_group("wild_animals")
+			var is_ranged_atk: bool = false
 			if role == "pyromancer" and projectile_pool != null:
+				is_ranged_atk = true
 				projectile_pool.fire(global_position + Vector2(0, -6), combat_target, attack_damage, 160.0, Color("f07c38"), splash_radius, civ, all_civs_ref)
 			elif role == "radiant_avatar" and projectile_pool != null:
+				is_ranged_atk = true
 				projectile_pool.fire(global_position + Vector2(0, -8), combat_target, attack_damage, 210.0, Color("ffdf73"), splash_radius, civ, all_civs_ref)
 			elif (role == "catapult" or role == "cannon" or role == "tank") and projectile_pool != null:
+				is_ranged_atk = true
 				projectile_pool.fire(global_position + Vector2(0, -6), combat_target, attack_damage, 175.0, Color("f07c38"), splash_radius, civ, all_civs_ref)
 			elif role == "mech" and projectile_pool != null:
+				is_ranged_atk = true
 				projectile_pool.fire(global_position + Vector2(0, -8), combat_target, attack_damage, 220.0, Color("4fd1b5"), splash_radius, civ, all_civs_ref)
 			elif role == "plasma_trooper" and projectile_pool != null:
+				is_ranged_atk = true
 				projectile_pool.fire(global_position + Vector2(0, -6), combat_target, attack_damage, 240.0, Color("4fd1b5"))
 			elif (role == "archer" or role == "hunter" or role == "slingshotter" or role == "crossbowman" or role == "musketeer" or role == "rifleman") and projectile_pool != null:
+				is_ranged_atk = true
 				var p_col: Color = Color("c2c7cc") if role == "slingshotter" else (Color("ffdf73") if (role == "musketeer" or role == "rifleman") else Color("f2efe9"))
 				var p_spd: float = 225.0 if (role == "musketeer" or role == "rifleman") else 185.0
 				projectile_pool.fire(global_position + Vector2(0, -6), combat_target, attack_damage, p_spd, p_col)
 			elif role == "priest" and projectile_pool != null:
+				is_ranged_atk = true
 				projectile_pool.fire(global_position + Vector2(0, -6), combat_target, attack_damage, 175.0, Color("ffdf73"))
 			else:
 				if _sprite != null:
@@ -681,6 +698,13 @@ func _step_fighting(delta: float) -> void:
 					final_dmg += minf(10.0, float(civ.stockpiles.get("devotion", 0)) * 0.1)
 				if combat_target.has_method("take_damage"):
 					combat_target.take_damage(final_dmg, self)
+			if civ != null:
+				if is_hunt:
+					civ.record_eureka_action("hunt_animal", self)
+				elif is_ranged_atk:
+					civ.record_eureka_action("ranged_hit", self)
+				else:
+					civ.record_eureka_action("melee_hit", self)
 	else:
 		if path_index < current_path.size():
 			_step_movement(delta)
@@ -703,6 +727,8 @@ func _on_path_arrived() -> void:
 			var remaining: int = carry_amount - delivered_local
 			if remaining > 0:
 				civ.deposit_at_capital(carry_type, remaining)
+			if civ != null:
+				civ.record_eureka_action("deliver_cargo", self)
 			carry_amount = 0
 			carry_type = ""
 			delivery_target = null
@@ -906,6 +932,8 @@ func _perform_build_tick() -> void:
 	if target_building.has_method("add_build_work"):
 		var was_built: bool = bool(target_building.get("is_constructed"))
 		target_building.call("add_build_work", work_power)
+		if civ != null:
+			civ.record_eureka_action("repair_structure" if was_built else "build_structure", self)
 		if was_built:
 			done = float(target_building.get("hp")) >= float(target_building.get("max_hp"))
 		else:
@@ -963,6 +991,8 @@ func _perform_harvest_tick() -> void:
 	if yielded > 0:
 		gain_stat_xp("strength", 0.30)
 		gain_stat_xp("endurance", 0.25)
+		if civ != null:
+			civ.record_eureka_action("harvest_" + key, self)
 
 	if yielded > 0:
 		if key == "food" and hunger < 40.0 and control_mode == ControlMode.AUTO:
@@ -1140,6 +1170,8 @@ func take_damage(amount: float, attacker: Node2D) -> void:
 		_hit_knock_offset = Vector2(0.0, -2.0)
 	if civ != null:
 		civ.notify_under_attack(global_position)
+		if hp > 0.0:
+			civ.record_eureka_action("take_damage", self)
 	if attacker != null and is_instance_valid(attacker) and role != "scout" and control_mode == ControlMode.AUTO and state != State.FIGHTING:
 		combat_target = attacker
 		state = State.FIGHTING
@@ -1613,6 +1645,8 @@ func cast_known_spell(spell: Dictionary, target_node: Node2D, target_pos: Vector
 	personal_mana = maxf(0.0, personal_mana - m_cost)
 	_spell_cast_timer = maxf(1.2, float(spell.get("cooldown", 2.5)))
 	total_spells_cast += 1
+	if civ != null:
+		civ.record_eureka_action("cast_spell", self)
 
 	var el: String = str(spell.get("element", "fire"))
 	var form: String = str(spell.get("form", "bolt"))
@@ -1631,14 +1665,6 @@ func cast_known_spell(spell: Dictionary, target_node: Node2D, target_pos: Vector
 		projectile_pool.spawn_burst(global_position, 28.0, Color("c77dff"))
 		if _magic_rng.randf() < 0.45:
 			hp = maxf(5.0, hp - 12.0)
-
-	# Heresy check: casting wild non-cantrip magic near a friendly holy building
-	if civ != null and not bool(spell.get("is_cantrip", false)) and bool(civ.alignment_state.get("heresy_active", false)):
-		for b_var in civ.buildings:
-			if is_instance_valid(b_var) and int(b_var.get("_holy_tier")) > 0:
-				if (b_var as Node2D).global_position.distance_to(global_position) <= 112.0:
-					civ.apply_fp_event("heresy_cast")
-					break
 
 	var base_dmg: float = (10.0 + power * 0.42) * dmg_mult
 	match form:

@@ -1,14 +1,14 @@
 class_name PathAlignment
 extends RefCounted
 
-## Evaluates a civilization's Tech / Faith / Magic Path Alignment triangle:
-## - Purity bonuses at >= 70% in one path (Rationalist, Theocracy, Arcanum)
-## - Mixing side effects (Arcane Smog, Secularization, Heresy, Identity Crisis)
-## - Emergent hybrid synergies (Magitek, Crusader Order, Mystic Theocracy)
+## Evaluates a civilization's Tech / Faith / Magic Pillar Mixing & Synthesis triangle.
+## Encourages blending Tech, Magic, and Faith together via emergent multi-pillar
+## synergies and 3-pillar Pax Harmony rather than punishing players for mixing.
 
-const PURITY_THRESHOLD: float = 0.70
-const MIN_INVESTMENT_FOR_PURITY: float = 30.0
-const MIX_THRESHOLD: float = 0.15
+const PURITY_THRESHOLD: float = 0.72
+const MIN_INVESTMENT_FOR_PURITY: float = 40.0
+const MIX_THRESHOLD: float = 0.14
+const MIN_PILLAR_FOR_MIX: float = 12.0
 
 
 static func evaluate(
@@ -32,7 +32,7 @@ static func evaluate(
 
 	var era_idx: int = EraCatalog.get_era_index(current_era)
 
-	# 1. Purity bonus (>= 70% in one path once civ has meaningful investment)
+	# 1. Optional specialist focus (>= 72% in one pillar)
 	var purity: String = ""
 	if total >= MIN_INVESTMENT_FOR_PURITY:
 		if tech_ratio >= PURITY_THRESHOLD:
@@ -44,6 +44,8 @@ static func evaluate(
 
 	# 2. Numeric modifiers starting from neutral defaults
 	var tech_cost_mult: float = 1.0
+	var research_speed_mult: float = 1.0
+	var eureka_chance_mult: float = 1.0
 	var production_mult: float = 1.0
 	var wild_surge_immune: bool = false
 	var miracle_cost_mult: float = 1.0
@@ -54,57 +56,52 @@ static func evaluate(
 
 	match purity:
 		"rationalist":
-			tech_cost_mult = 0.80
-			production_mult = 1.15
+			tech_cost_mult = 0.90
+			research_speed_mult = 1.12
+			production_mult = 1.10
 			wild_surge_immune = true
 		"theocracy":
-			miracle_cost_mult = 0.75
-			fp_income_mult = 1.30
+			miracle_cost_mult = 0.85
+			fp_income_mult = 1.18
 		"arcanum":
-			birth_affinity_bonus = 15.0
-			experiment_chance_mult = 2.0
-			spell_stability_bonus = 20
+			birth_affinity_bonus = 10.0
+			experiment_chance_mult = 1.5
+			spell_stability_bonus = 15
 
-	# 3. Mixing side effects
-	var side_effects: Array[String] = []
-	var uses_tech: bool = t_val >= 15.0 and tech_ratio >= MIX_THRESHOLD
-	var uses_faith: bool = has_faith_presence or (f_val >= 15.0 and faith_ratio >= MIX_THRESHOLD)
-	var uses_magic: bool = has_magic_presence or (m_val >= 15.0 and magic_ratio >= MIX_THRESHOLD)
+	# 3. Pillar Mixing Synergies — actively reward blending Tech, Magic, and Faith!
+	var uses_tech: bool = t_val >= MIN_PILLAR_FOR_MIX and tech_ratio >= MIX_THRESHOLD
+	var uses_faith: bool = has_faith_presence or (f_val >= MIN_PILLAR_FOR_MIX and faith_ratio >= MIX_THRESHOLD)
+	var uses_magic: bool = has_magic_presence or (m_val >= MIN_PILLAR_FOR_MIX and magic_ratio >= MIX_THRESHOLD)
 
-	# Arcane Smog: Industrial era (index >= 3) + Magic presence
-	var arcane_smog: bool = era_idx >= 3 and uses_magic
-	if arcane_smog:
-		side_effects.append("arcane_smog")
-
-	# Secularization: each era past Medieval (index > 2) cuts FP income by 10%
-	var secularization_penalty: float = 0.0
-	if era_idx > 2 and uses_faith:
-		secularization_penalty = float(era_idx - 2) * 0.10
-		fp_income_mult = maxf(0.25, fp_income_mult - secularization_penalty)
-		side_effects.append("secularization")
-
-	# Heresy: Faith + Magic active together
-	var heresy_active: bool = uses_faith and uses_magic
-	if heresy_active:
-		side_effects.append("heresy")
-
-	# Identity Crisis: all three paths meaningfully active simultaneously
-	var identity_crisis: bool = total >= MIN_INVESTMENT_FOR_PURITY \
-		and tech_ratio >= MIX_THRESHOLD \
-		and faith_ratio >= MIX_THRESHOLD \
-		and magic_ratio >= MIX_THRESHOLD
-	if identity_crisis:
-		purity = ""
-		side_effects.append("identity_crisis")
-
-	# 4. Emergent Hybrid Synergies (rewarding deliberate mixing)
 	var synergies: Array[String] = []
-	if uses_tech and uses_magic and era_idx >= 1:
+	if uses_tech and uses_magic:
 		synergies.append("magitek")
-	if uses_tech and uses_faith and era_idx == 2:
+		research_speed_mult += 0.14
+		eureka_chance_mult += 0.15
+		spell_stability_bonus += 10
+		experiment_chance_mult += 0.20
+
+	if uses_tech and uses_faith:
 		synergies.append("crusader_order")
+		production_mult += 0.12
+		research_speed_mult += 0.10
+		fp_income_mult += 0.08
+
 	if uses_faith and uses_magic:
 		synergies.append("mystic_theocracy")
+		fp_income_mult += 0.12
+		spell_stability_bonus += 12
+		birth_affinity_bonus += 8.0
+
+	# 3-Pillar Harmony ("Pax Cultura"): blending all three pillars unlocks the deepest synergy!
+	var pax_harmony: bool = uses_tech and uses_faith and uses_magic and total >= MIN_INVESTMENT_FOR_PURITY
+	if pax_harmony:
+		synergies.append("pax_harmony")
+		research_speed_mult += 0.15
+		eureka_chance_mult += 0.18
+		production_mult += 0.10
+		fp_income_mult += 0.10
+		miracle_cost_mult = maxf(0.75, miracle_cost_mult - 0.10)
 		spell_stability_bonus += 10
 
 	return {
@@ -113,13 +110,16 @@ static func evaluate(
 		"magic_ratio": magic_ratio,
 		"total_investment": total,
 		"purity": purity,
-		"side_effects": side_effects,
+		"side_effects": [],
 		"synergies": synergies,
-		"arcane_smog": arcane_smog,
-		"secularization_penalty": secularization_penalty,
-		"heresy_active": heresy_active,
-		"identity_crisis": identity_crisis,
+		"pax_harmony": pax_harmony,
+		"arcane_smog": false,
+		"secularization_penalty": 0.0,
+		"heresy_active": false,
+		"identity_crisis": false,
 		"tech_cost_mult": tech_cost_mult,
+		"research_speed_mult": research_speed_mult,
+		"eureka_chance_mult": eureka_chance_mult,
 		"production_mult": production_mult,
 		"wild_surge_immune": wild_surge_immune,
 		"miracle_cost_mult": miracle_cost_mult,
@@ -127,4 +127,5 @@ static func evaluate(
 		"birth_affinity_bonus": birth_affinity_bonus,
 		"experiment_chance_mult": experiment_chance_mult,
 		"spell_stability_bonus": spell_stability_bonus,
+		"era_idx": era_idx,
 	}

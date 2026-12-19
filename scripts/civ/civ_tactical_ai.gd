@@ -85,15 +85,22 @@ func get_buildings_placed_count() -> int:
 
 
 func _tick_progression_and_specialists() -> void:
-	# 1a. Phase 6B Tech Era research & advancement
-	var prio_tech: String = str(active_directive.get("priority_tech", ""))
-	if not prio_tech.is_empty() and civ.research_tech(prio_tech):
-		pass
-	else:
-		for t_id in EraCatalog.get_era_techs(civ.current_era):
-			if civ.research_tech(t_id):
-				break
-	civ.advance_era()
+	# 1a. Organic Eureka research project selection (pick 1 idea from permanent backlog)
+	if civ.active_research_id.is_empty() and not civ.discovered_ideas.is_empty():
+		var prio_tech: String = str(active_directive.get("priority_tech", ""))
+		if not prio_tech.is_empty() and civ.discovered_ideas.has(prio_tech):
+			civ.set_active_research(prio_tech)
+		else:
+			var best_tid: String = ""
+			var best_work: float = INF
+			for tid_var in civ.discovered_ideas.keys():
+				var tid: String = str(tid_var)
+				var w: float = EraCatalog.get_research_work_required(tid, 1.0)
+				if w < best_work:
+					best_work = w
+					best_tid = tid
+			if not best_tid.is_empty():
+				civ.set_active_research(best_tid)
 
 	# 1b. Legacy hybrid node unlock (for Phase 3-5 compatibility)
 	var prio_unlock: String = str(active_directive.get("priority_unlock", ""))
@@ -162,7 +169,7 @@ func _tick_building_placement() -> void:
 		if cap > 0 and have >= int(float(cap) * 0.75):
 			civ.sell_resource(rk, 10)
 
-	var prio_list: Array = active_directive.get("priority_buildings", ["house", "farm", "library", "lumber_camp", "watchtower", "barracks"])
+	var prio_list: Array = active_directive.get("priority_buildings", ["house", "school", "farm", "library", "lumber_camp", "watchtower", "barracks"])
 	var chosen_id: String = ""
 
 	if civ.citizens.size() >= civ.pop_cap - 1 and civ.count_buildings("house", true) < 4:
@@ -204,7 +211,7 @@ func _needs_more_of(b_id: String) -> bool:
 			return existing < 4 and civ.pop_cap < civ.max_pop_limit
 		"farm":
 			return existing < 2
-		"lumber_camp", "barracks", "library", "arcane_obelisk", "magic_school", "wayshrine", "temple", "cathedral", "grand_basilica", "forge", "castle_keep", "factory", "rail_depot", "power_plant", "hospital", "fusion_core", "mech_bay":
+		"lumber_camp", "barracks", "school", "library", "arcane_obelisk", "magic_school", "wayshrine", "temple", "cathedral", "grand_basilica", "forge", "castle_keep", "factory", "rail_depot", "power_plant", "hospital", "fusion_core", "mech_bay":
 			return existing < 1
 		"watchtower":
 			return existing < 2

@@ -5,19 +5,21 @@ extends Control
 ## interactive tech nodes (4 per era), and clickable Era Gate milestone nodes between eras.
 
 signal tech_clicked(tech_id: String)
+signal tech_inspected(tech_id: String)
 signal advance_era_clicked
 
-const NODE_W: float = 148.0
-const NODE_H: float = 42.0
+const NODE_W: float = 162.0
+const NODE_H: float = 46.0
 const GATE_W: float = 112.0
 const GATE_H: float = 48.0
-const COL_STRIDE: float = 316.0 # tech col (148) + gap (34) + gate (112) + gap (22)
-const ROW_STRIDE: float = 52.0
+const COL_STRIDE: float = 330.0 # tech col (162) + gap (34) + gate (112) + gap (22)
+const ROW_STRIDE: float = 54.0
 const TOP_PAD: float = 36.0
 const LEFT_PAD: float = 18.0
 
 var tech_buttons: Dictionary = {} # tech_id -> Button
 var gate_buttons: Dictionary = {} # era_id (bronze..futuristic) -> Button
+var selected_tech_id: String = ""
 
 var _civ_ref: Civilization = null
 var _tech_rects: Dictionary = {} # tech_id -> Rect2
@@ -60,10 +62,12 @@ func _build_graph_nodes() -> void:
 			var btn := Button.new()
 			btn.position = pos
 			btn.size = Vector2(NODE_W, NODE_H)
-			btn.text = "%s\n%dK" % [str(tdef["name"]), int(tdef["cost"])]
+			btn.text = "%s (%dK)" % [str(tdef["name"]), int(tdef["cost"])]
 			btn.tooltip_text = str(tdef["summary"])
+			btn.clip_text = true
 			btn.add_theme_font_size_override("font_size", 11)
-			btn.pressed.connect(func() -> void: tech_clicked.emit(t_id))
+			btn.pressed.connect(func() -> void: _on_tech_button_pressed(t_id))
+			btn.mouse_entered.connect(func() -> void: tech_inspected.emit(t_id))
 			add_child(btn)
 			tech_buttons[t_id] = btn
 			_tech_rects[t_id] = Rect2(pos, Vector2(NODE_W, NODE_H))
@@ -105,23 +109,23 @@ func refresh_for_civ(civ: Civilization) -> void:
 		var eff_cost: int = EraCatalog.get_effective_tech_cost(t_id, cost_mult)
 		var is_done: bool = civ.has_tech(t_id)
 		var can_buy: bool = EraCatalog.can_research_tech(t_id, cur_era, civ.researched_techs, know, cost_mult)
+		var is_sel: bool = (t_id == selected_tech_id)
+		var short_desc: String = _short_summary(tdef)
 
+		# Keep every node clickable so players can tap any tech (even locked/future) to read its description
+		btn.disabled = false
 		if is_done:
-			btn.text = "[OK] %s" % t_name
-			btn.disabled = true
-			_style_node(btn, Color("2e5a36"), Color("ffdf73"), Color("6da34d"))
+			btn.text = "[OK] %s\n%s" % [t_name, short_desc]
+			_style_node(btn, Color("2e5a36"), Color("ffdf73"), Color("ffdf73") if is_sel else Color("6da34d"))
 		elif can_buy:
-			btn.text = "%s (%dK)" % [t_name, eff_cost]
-			btn.disabled = false
-			_style_node(btn, Color("257ec4"), Color("f2efe9"), Color("4fd1b5"))
+			btn.text = "%s (%dK)\n%s" % [t_name, eff_cost, short_desc]
+			_style_node(btn, Color("257ec4"), Color("f2efe9"), Color("ffdf73") if is_sel else Color("4fd1b5"))
 		elif t_era_idx <= cur_era_idx:
-			btn.text = "%s (%dK)" % [t_name, eff_cost]
-			btn.disabled = true
-			_style_node(btn, Color("24384a"), Color("c2c7cc"), Color("576069"))
+			btn.text = "%s (%dK)\n%s" % [t_name, eff_cost, short_desc]
+			_style_node(btn, Color("24384a"), Color("c2c7cc"), Color("ffdf73") if is_sel else Color("576069"))
 		else:
-			btn.text = "%s" % t_name
-			btn.disabled = true
-			_style_node(btn, Color("171f29"), Color("576069"), Color("383f47"))
+			btn.text = "%s (%dK)\n%s" % [t_name, eff_cost, short_desc]
+			_style_node(btn, Color("171f29"), Color("7a8594"), Color("ffdf73") if is_sel else Color("383f47"))
 
 	var next_from_cur: String = EraCatalog.get_next_era(cur_era)
 	for g_era_var in gate_buttons.keys():
@@ -228,3 +232,27 @@ func _style_node(btn: Button, bg: Color, fg: Color, border: Color) -> void:
 	btn.add_theme_stylebox_override("disabled", disabled_s)
 	btn.add_theme_color_override("font_color", fg)
 	btn.add_theme_color_override("font_disabled_color", fg)
+
+
+func select_tech(tech_id: String) -> void:
+	selected_tech_id = tech_id
+	if _civ_ref != null:
+		refresh_for_civ(_civ_ref)
+	tech_inspected.emit(tech_id)
+
+
+func _on_tech_button_pressed(t_id: String) -> void:
+	if selected_tech_id == t_id and _civ_ref != null:
+		var cost_mult: float = float(_civ_ref.alignment_state.get("tech_cost_mult", 1.0))
+		var know: int = int(_civ_ref.stockpiles.get("knowledge", 0))
+		if EraCatalog.can_research_tech(t_id, _civ_ref.current_era, _civ_ref.researched_techs, know, cost_mult):
+			tech_clicked.emit(t_id)
+			return
+	select_tech(t_id)
+
+
+func _short_summary(tdef: Dictionary) -> String:
+	var raw: String = str(tdef.get("summary", "")).replace("Unlocks ", "")
+	if raw.length() > 24:
+		return raw.substr(0, 23) + "…"
+	return raw

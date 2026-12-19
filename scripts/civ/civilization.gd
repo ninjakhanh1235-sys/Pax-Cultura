@@ -7,6 +7,8 @@ extends RefCounted
 signal stockpiles_changed(civ: Civilization)
 signal progression_changed(civ: Civilization)
 signal chronicle_notice(civ: Civilization, message: String)
+signal eureka_sparked(civ: Civilization, tech_id: String, citizen: Node2D, trigger_action: String)
+signal research_completed(civ: Civilization, tech_id: String)
 
 var civ_id: String = "player"
 var civ_name: String = "Pax Settlement"
@@ -71,9 +73,17 @@ var miracle_cooldowns: Dictionary = {
 	"fertility_blessing": 0.0,
 }
 
-## Phase 6A Asymmetric Progression state (Tech Eras · Faith Miracles · Wild Magic Archive · Path Alignment)
+## Phase 6A Asymmetric Progression state (Organic Eureka Research · Faith Miracles · Wild Magic Archive · Pillar Mixing)
 var current_era: String = "stone"
 var researched_techs: Dictionary = {} # tech_id -> true
+var discovered_ideas: Dictionary = {} # tech_id -> { "trigger": String, "actor_role": String }
+var research_progress: Dictionary = {} # tech_id -> float
+var active_research_id: String = "" # strictly ONE active project at a time
+var eureka_pity: Dictionary = {} # tech_id -> float (hidden pity accumulator)
+var _eureka_rng := RandomNumberGenerator.new()
+var _research_ui_accum: float = 0.0
+const EUREKA_SPARK_COOLDOWN_SEC: float = 35.0
+var _eureka_cooldown_timer: float = 0.0
 var faith_points: float = 0.0
 var fervor_timer: float = 0.0
 var age_of_miracles_timer: float = 0.0
@@ -125,6 +135,7 @@ func setup(p_id: String, p_name: String, p_color: Color, p_home_cell: Vector2i, 
 	banner_color = p_color
 	home_cell = p_home_cell
 	archetype = p_archetype
+	_eureka_rng.seed = int(p_home_cell.x * 4999 + p_home_cell.y * 7919 + p_id.hash())
 	recalculate_alignment()
 
 
@@ -135,18 +146,11 @@ func tick_civilization(delta: float) -> void:
 		fervor_timer = maxf(0.0, fervor_timer - delta)
 	if age_of_miracles_timer > 0.0:
 		age_of_miracles_timer = maxf(0.0, age_of_miracles_timer - delta)
+	if _eureka_cooldown_timer > 0.0:
+		_eureka_cooldown_timer = maxf(0.0, _eureka_cooldown_timer - delta)
 	if heresy_level > 0.0:
 		heresy_level = maxf(0.0, heresy_level - 0.5 * delta)
-
-	# Mixing side-effect unrest events (Heresy >= 50 or 3-way Identity Crisis)
-	var is_crisis: bool = bool(alignment_state.get("identity_crisis", false))
-	if is_crisis or heresy_level >= 50.0:
-		_unrest_timer += delta
-		if _unrest_timer >= 25.0:
-			_unrest_timer = 0.0
-			trigger_mixing_unrest_event()
-	else:
-		_unrest_timer = 0.0
+	_unrest_timer = 0.0
 
 	for m_key_var in miracle_cooldowns.keys():
 		var mk: String = str(m_key_var)
@@ -158,6 +162,9 @@ func tick_civilization(delta: float) -> void:
 
 	# Continuous Food-Per-Second economy (staffed Farms produce, living biological units consume)
 	_tick_food_economy(delta)
+
+	# Single active research project driven by citizen Intelligence, Schools & Libraries
+	_tick_active_research(delta)
 
 	# Small baseline passive Knowledge gain while Town Hall stands
 	if town_hall != null and is_instance_valid(town_hall) and not citizens.is_empty():
@@ -173,15 +180,16 @@ func tick_civilization(delta: float) -> void:
 		if is_starving() and faith_points > 0.0:
 			apply_fp_event("famine_tick")
 
-	# Organic population spawning: requires surplus food AND positive net food/s rate
+	# Organic population spawning (paced for 1-2 hour colony growth): requires surplus food & positive net food/s
 	_growth_timer += delta
-	if _growth_timer >= 10.0:
+	if _growth_timer >= 14.0:
 		_growth_timer = 0.0
 		if town_hall != null and is_instance_valid(town_hall):
 			if citizens.size() < pop_cap and int(stockpiles.get("food", 0)) >= get_food_surplus_threshold() and net_food_per_sec > 0.0:
 				if spawn_citizen_callable.is_valid():
 					consume_food(18)
 					spawn_citizen_callable.call(self, "worker")
+					record_eureka_action("birth_citizen", null)
 					if get_holy_tier() > 0:
 						apply_fp_event("prosperity_birth")
 
@@ -1021,22 +1029,170 @@ func _prune_invalid_refs() -> void:
 		bi -= 1
 
 
-# --- Phase 6A: Tech Era Tree, Faith Miracle Economy, Magic Archive & Path Alignment ---
+# --- Organic Eureka Progression, Education & Single-Project Research Loop ---
 
 func has_tech(tech_id: String) -> bool:
 	return researched_techs.has(tech_id)
 
 
-func research_tech(tech_id: String) -> bool:
+func get_average_intelligence() -> float:
+	var total_int: float = 0.0
+	var count_u: int = 0
+	for c_var in citizens:
+		if is_instance_valid(c_var):
+			var c_int: float = float(c_var.call("get_stat", "intelligence")) if c_var.has_method("get_stat") else 50.0
+			total_int += c_int
+			count_u += 1
+	if count_u == 0:
+		return 50.0
+	return total_int / float(count_u)
+
+
+func get_eureka_infra_multiplier() -> float:
+	var lib_n: int = count_buildings("library", false)
+	var sch_n: int = count_buildings("school", false)
+	var base_mult: float = 1.0 + minf(0.75, float(lib_n) * 0.25) + minf(0.45, float(sch_n) * 0.15)
+	return base_mult * float(alignment_state.get("eureka_chance_mult", 1.0))
+
+
+func get_research_rate_per_sec() -> float:
+	var avg_int: float = get_average_intelligence()
+	var rate: float = 0.35 + (avg_int / 100.0) * 0.65 + minf(0.60, float(citizens.size()) * 0.04)
+
+	# Staffed Schools & Libraries directly accelerate active research scaled by the worker's Intelligence
+	for c_var in citizens:
+		if not is_instance_valid(c_var):
+			continue
+		if int(c_var.get("state")) != Citizen.State.CHANNELING:
+			continue
+		var tb: Variant = c_var.get("target_building")
+		if not is_instance_valid(tb):
+			continue
+		var b_id: String = str(tb.get("building_id"))
+		if b_id == "school" or b_id == "library":
+			var c_int: float = float(c_var.call("get_stat", "intelligence")) if c_var.has_method("get_stat") else 50.0
+			if b_id == "school":
+				rate += 0.85 + (c_int / 100.0) * 1.45
+			else:
+				rate += 0.70 + (c_int / 100.0) * 1.25
+
+	var lib_n: int = count_buildings("library", false)
+	var sch_n: int = count_buildings("school", false)
+	var infra_mult: float = 1.0 + minf(0.66, float(lib_n) * 0.22) + minf(0.36, float(sch_n) * 0.12)
+	var mix_mult: float = float(alignment_state.get("research_speed_mult", 1.0))
+	return rate * infra_mult * mix_mult
+
+
+func record_eureka_action(action_id: String, actor: Node2D = null) -> String:
+	var eligible: Array[String] = EraCatalog.get_eligible_eureka_techs(action_id, researched_techs, discovered_ideas)
+	if eligible.is_empty():
+		return ""
+
+	var actor_int: float = get_average_intelligence()
+	if is_instance_valid(actor) and actor.has_method("get_stat"):
+		actor_int = float(actor.call("get_stat", "intelligence"))
+	var int_mult: float = 0.55 + (actor_int / 50.0) * 0.85
+	var infra_mult: float = get_eureka_infra_multiplier()
+
+	for t_id in eligible:
+		var tdef: Dictionary = EraCatalog.get_tech_def(t_id)
+		var prev_pity: float = float(eureka_pity.get(t_id, 0.0))
+		var next_pity: float = prev_pity + int_mult * infra_mult
+		eureka_pity[t_id] = next_pity
+
+		var pity_req: float = maxf(1.0, float(tdef.get("pity_threshold", 90.0)))
+		var pity_ratio: float = next_pity / pity_req
+		if _eureka_cooldown_timer > 0.0:
+			continue
+		var base_p: float = float(tdef.get("eureka_base_chance", 0.008))
+		var roll_p: float = 1.0 if pity_ratio >= 1.0 else minf(0.50, base_p * int_mult * infra_mult * (1.0 + pity_ratio * pity_ratio * 2.5))
+		if _eureka_rng.randf() < roll_p:
+			spark_idea(t_id, action_id, actor)
+			_eureka_cooldown_timer = EUREKA_SPARK_COOLDOWN_SEC
+			return t_id
+	return ""
+
+
+func spark_idea(tech_id: String, trigger_action: String = "", actor: Node2D = null) -> bool:
+	if not EraCatalog.has_tech(tech_id) or researched_techs.has(tech_id) or discovered_ideas.has(tech_id):
+		return false
+	var actor_role: String = str(actor.get("role")) if is_instance_valid(actor) else "citizen"
+	discovered_ideas[tech_id] = {
+		"trigger": trigger_action,
+		"actor_role": actor_role,
+	}
+	eureka_pity.erase(tech_id)
+	if not research_progress.has(tech_id):
+		research_progress[tech_id] = 0.0
+
+	var tdef: Dictionary = EraCatalog.get_tech_def(tech_id)
+	var trig_desc: String = EraCatalog.describe_trigger(trigger_action) if not trigger_action.is_empty() else "inspiration"
+	chronicle_notice.emit(self, "EUREKA! Idea sparked for %s (from %s)!" % [str(tdef.get("name", tech_id)), trig_desc])
+	eureka_sparked.emit(self, tech_id, actor, trigger_action)
+	progression_changed.emit(self)
+	return true
+
+
+func set_active_research(tech_id: String) -> bool:
+	if not discovered_ideas.has(tech_id) or researched_techs.has(tech_id):
+		return false
+	active_research_id = tech_id
+	if not research_progress.has(tech_id):
+		research_progress[tech_id] = 0.0
+	progression_changed.emit(self)
+	return true
+
+
+func pause_active_research() -> void:
+	if active_research_id.is_empty():
+		return
+	active_research_id = ""
+	progression_changed.emit(self)
+
+
+func get_research_progress_ratio(tech_id: String) -> float:
+	if researched_techs.has(tech_id):
+		return 1.0
 	var cost_mult: float = float(alignment_state.get("tech_cost_mult", 1.0))
-	var know: int = int(stockpiles.get("knowledge", 0))
-	if not EraCatalog.can_research_tech(tech_id, current_era, researched_techs, know, cost_mult):
-		return false
-	var cost: int = EraCatalog.get_effective_tech_cost(tech_id, cost_mult)
-	if not spend_cost({ "knowledge": cost }):
-		return false
+	var req: float = EraCatalog.get_research_work_required(tech_id, cost_mult)
+	var cur: float = float(research_progress.get(tech_id, 0.0))
+	return clampf(cur / maxf(1.0, req), 0.0, 1.0)
+
+
+func _tick_active_research(delta: float) -> void:
+	if active_research_id.is_empty():
+		return
+	if not discovered_ideas.has(active_research_id) or researched_techs.has(active_research_id):
+		active_research_id = ""
+		return
+	var rate: float = get_research_rate_per_sec()
+	var next_prog: float = float(research_progress.get(active_research_id, 0.0)) + rate * delta
+	research_progress[active_research_id] = next_prog
+
+	var cost_mult: float = float(alignment_state.get("tech_cost_mult", 1.0))
+	var req: float = EraCatalog.get_research_work_required(active_research_id, cost_mult)
+	if next_prog >= req:
+		_complete_research(active_research_id)
+		return
+
+	_research_ui_accum += delta
+	if _research_ui_accum >= 0.5:
+		_research_ui_accum = 0.0
+		progression_changed.emit(self)
+
+
+func _complete_research(tech_id: String) -> void:
+	if researched_techs.has(tech_id):
+		return
+	var tdef: Dictionary = EraCatalog.get_tech_def(tech_id)
 	researched_techs[tech_id] = true
-	record_path_investment("tech", float(cost))
+	discovered_ideas.erase(tech_id)
+	eureka_pity.erase(tech_id)
+	research_progress.erase(tech_id)
+	if active_research_id == tech_id:
+		active_research_id = ""
+
+	record_path_investment("tech", float(tdef.get("cost", 20)))
 	if tech_id == "masonry" or tech_id == "fortification":
 		for b_var in buildings:
 			if is_instance_valid(b_var) and b_var.has_method("refresh_max_hp_from_civ"):
@@ -1044,41 +1200,60 @@ func research_tech(tech_id: String) -> bool:
 	for c_var in citizens:
 		if is_instance_valid(c_var) and c_var.has_method("refresh_stats_from_civ"):
 			c_var.call("refresh_stats_from_civ", false)
+
+	chronicle_notice.emit(self, "Research Complete: %s!" % str(tdef.get("name", tech_id)))
+	research_completed.emit(self, tech_id)
+	_check_natural_era_advancement()
 	progression_changed.emit(self)
-	return true
+
+
+func _check_natural_era_advancement() -> void:
+	var advanced_any: bool = false
+	while true:
+		var next_era: String = EraCatalog.get_next_era(current_era)
+		if next_era.is_empty():
+			break
+		var cur_done: int = EraCatalog.count_researched_in_era(current_era, researched_techs)
+		var next_idx: int = EraCatalog.get_era_index(next_era)
+		var has_higher_tech: bool = false
+		for t_id_var in researched_techs.keys():
+			var td: Dictionary = EraCatalog.get_tech_def(str(t_id_var))
+			if EraCatalog.get_era_index(str(td.get("era", "stone"))) >= next_idx:
+				has_higher_tech = true
+				break
+		if cur_done >= 3 or has_higher_tech:
+			current_era = next_era
+			advanced_any = true
+			var next_def: Dictionary = EraCatalog.get_era_def(next_era)
+			chronicle_notice.emit(self, "A new dawn rises: %s!" % str(next_def.get("name", next_era.capitalize())))
+		else:
+			break
+
+	if advanced_any:
+		var new_era_idx: int = EraCatalog.get_era_index(current_era)
+		for bi in range(buildings.size()):
+			var b_var: Variant = buildings[bi]
+			if is_instance_valid(b_var) and b_var.has_method("schedule_era_visual_upgrade"):
+				b_var.call("schedule_era_visual_upgrade", new_era_idx, 0.7 + float(bi) * 0.85)
+
+		var upgraded_role: String = get_frontline_unit_role()
+		var upgradeable: Array[String] = ["soldier", "spearman", "swordsman", "knight", "musketeer", "rifleman"]
+		if promote_citizen_callable.is_valid():
+			for c_var in citizens:
+				if is_instance_valid(c_var):
+					var cur_role: String = str(c_var.get("role"))
+					if upgradeable.has(cur_role) and cur_role != upgraded_role:
+						promote_citizen_callable.call(c_var, upgraded_role)
+
+
+func research_tech(tech_id: String) -> bool:
+	return set_active_research(tech_id)
 
 
 func advance_era() -> bool:
-	var cost_mult: float = float(alignment_state.get("tech_cost_mult", 1.0))
-	var know: int = int(stockpiles.get("knowledge", 0))
-	if not EraCatalog.can_advance_era(current_era, researched_techs, know, cost_mult):
-		return false
-	var next_era: String = EraCatalog.get_next_era(current_era)
-	var cost: int = EraCatalog.get_effective_advance_cost(next_era, cost_mult)
-	if cost > 0 and not spend_cost({ "knowledge": cost }):
-		return false
-	current_era = next_era
-	record_path_investment("tech", float(maxi(15, cost)))
-
-	# Schedule gradual era visual evolution across existing buildings (staggered)
-	var new_era_idx: int = EraCatalog.get_era_index(current_era)
-	for bi in range(buildings.size()):
-		var b_var: Variant = buildings[bi]
-		if is_instance_valid(b_var) and b_var.has_method("schedule_era_visual_upgrade"):
-			b_var.call("schedule_era_visual_upgrade", new_era_idx, 0.7 + float(bi) * 0.85)
-
-	# Upgrade frontline soldiers to the new era tier
-	var upgraded_role: String = get_frontline_unit_role()
-	var upgradeable: Array[String] = ["soldier", "spearman", "swordsman", "knight", "musketeer", "rifleman"]
-	if promote_citizen_callable.is_valid():
-		for c_var in citizens:
-			if is_instance_valid(c_var):
-				var cur_role: String = str(c_var.get("role"))
-				if upgradeable.has(cur_role) and cur_role != upgraded_role:
-					promote_citizen_callable.call(c_var, upgraded_role)
-
-	progression_changed.emit(self)
-	return true
+	var prev: String = current_era
+	_check_natural_era_advancement()
+	return current_era != prev
 
 
 func get_holy_tier() -> int:

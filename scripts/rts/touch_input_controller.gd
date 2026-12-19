@@ -19,6 +19,8 @@ const MAX_ZOOM: float = 4.0
 const TOUCH_SELECT_RADIUS_PX: float = 16.0
 const LONG_PRESS_DURATION: float = 0.32
 const DOUBLE_TAP_WINDOW_SEC: float = 0.38
+const DOUBLE_TAP_DRAG_WINDOW_SEC: float = 0.18
+const DOUBLE_TAP_DRAG_MAX_DIST_PX: float = 48.0
 const STATIONARY_THRESHOLD_PX: float = 22.0
 const ANCHOR_TAP_MAX_SEC: float = 0.45
 const ENABLE_RADIAL_HOLD_MENU: bool = false
@@ -56,6 +58,9 @@ var _touch_press_times: Dictionary = {} # int -> float (press timestamp sec)
 var _primary_touch_id: int = -1
 var _touch_start_screen: Vector2 = Vector2.ZERO
 var _touch_start_time: float = 0.0
+var _last_tap_release_time: float = -10.0
+var _last_tap_release_screen: Vector2 = Vector2.ZERO
+var _double_tap_drag_armed: bool = false
 var _touch_moved_px: float = 0.0
 var _touch_box_active: bool = false
 var _two_finger_box_active: bool = false
@@ -141,6 +146,13 @@ func _process(delta: float) -> void:
 			radial_hold_opened.emit(_touch_start_screen, _screen_to_world(_touch_start_screen))
 			queue_redraw()
 
+	# Safety net: never leave a stale drag selection box on screen when no touches are active
+	if (_touch_box_active or _two_finger_box_active) and _touches.is_empty():
+		_touch_box_active = false
+		_two_finger_box_active = false
+		_double_tap_drag_armed = false
+		queue_redraw()
+
 	# Animate target command rings
 	if not _command_rings.is_empty():
 		var idx: int = _command_rings.size() - 1
@@ -156,6 +168,19 @@ func _process(delta: float) -> void:
 		queue_redraw()
 	elif _touch_box_active or _two_finger_box_active or _mouse_box_active or not placement_building_id.is_empty() or not active_spell_id.is_empty():
 		queue_redraw()
+
+
+func _input(event: InputEvent) -> void:
+	if camera == null or world_map == null or player_civ == null:
+		return
+	# Always catch touch/mouse releases even if the pointer ends over a HUD Control,
+	# so a drag selection box can never stay stuck on screen.
+	if event is InputEventScreenTouch and not event.pressed and _touches.has(event.index):
+		_handle_screen_touch(event)
+		return
+	if event is InputEventMouseButton and event.device != -1 and event.button_index == MOUSE_BUTTON_LEFT and not event.pressed and _mouse_left_down:
+		_handle_mouse_button(event)
+		return
 
 
 func _unhandled_input(event: InputEvent) -> void:
@@ -336,6 +361,8 @@ func _update_placement_cell_from_screen(screen_pos: Vector2) -> void:
 
 
 func _handle_screen_touch(ev: InputEventScreenTouch) -> void:
+	if not ev.pressed and not _touches.has(ev.index):
+		return
 	var now_sec: float = float(Time.get_ticks_msec()) * 0.001
 	if ev.pressed:
 		_touches[ev.index] = ev.position
@@ -363,10 +390,14 @@ func _handle_screen_touch(ev: InputEventScreenTouch) -> void:
 				_update_placement_cell_from_screen(ev.position)
 				return
 			_touch_box_active = box_select_mode
-			if _touch_box_active:
+			_double_tap_drag_armed = (not box_select_mode) \
+				and (now_sec - _last_tap_release_time) <= DOUBLE_TAP_DRAG_WINDOW_SEC \
+				and ev.position.distance_to(_last_tap_release_screen) <= DOUBLE_TAP_DRAG_MAX_DIST_PX
+			if _touch_box_active or _double_tap_drag_armed:
 				_box_start_world = _screen_to_world(ev.position)
 				_box_end_world = _box_start_world
-				queue_redraw()
+				if _touch_box_active:
+					queue_redraw()
 		elif _touches.size() == 2:
 			# Close any open radial hold menu cleanly without firing a slice
 			if _radial_hold_active:
@@ -377,6 +408,7 @@ func _handle_screen_touch(ev: InputEventScreenTouch) -> void:
 				_touch_starts[tid] = _touches[tid]
 				_touch_moved[tid] = 0.0
 			_touch_box_active = false
+			_double_tap_drag_armed = false
 			_two_finger_box_active = false
 			_two_finger_pinching = false
 			_box_drag_touch_id = -1
@@ -416,6 +448,8 @@ func _handle_screen_touch(ev: InputEventScreenTouch) -> void:
 				# Stationary anchor finger + quick tap with second finger
 				_handle_touch_tap(ev.position, true)
 
+			_touch_box_active = false
+			_double_tap_drag_armed = false
 			_two_finger_box_active = false
 			_two_finger_pinching = false
 			_box_drag_touch_id = -1
@@ -444,18 +478,24 @@ func _handle_screen_touch(ev: InputEventScreenTouch) -> void:
 					pass
 				elif was_box:
 					_box_end_world = _screen_to_world(ev.position)
-					if rel_moved >= 8.0:
+					if rel_moved >= 10.0:
 						_select_in_world_rect(_make_rect(_box_start_world, _box_end_world))
+						_last_tap_release_time = -10.0
 					else:
+						_last_tap_release_time = now_sec
+						_last_tap_release_screen = ev.position
 						_handle_touch_tap(ev.position, false)
 					_touch_box_active = false
 					queue_redraw()
 				elif rel_moved < STATIONARY_THRESHOLD_PX and rel_elapsed < LONG_PRESS_DURATION:
+					_last_tap_release_time = now_sec
+					_last_tap_release_screen = ev.position
 					_handle_touch_tap(ev.position, false)
 
 			_primary_touch_id = -1
 			_radial_hold_active = false
 			_touch_box_active = false
+			_double_tap_drag_armed = false
 			_two_finger_box_active = false
 			_two_finger_pinching = false
 			_box_drag_touch_id = -1
@@ -478,50 +518,24 @@ func _handle_screen_drag(ev: InputEventScreenDrag) -> void:
 		var m0: float = float(_touch_moved.get(id0, 0.0))
 		var m1: float = float(_touch_moved.get(id1, 0.0))
 
-		# Two-finger drag-to-select: 1 stationary finger + 1 moving finger
-		if _two_finger_box_active:
-			var anchor_id: int = id1 if _box_drag_touch_id == id0 else id0
-			if float(_touch_moved.get(anchor_id, 0.0)) >= STATIONARY_THRESHOLD_PX * 1.8:
-				# Both fingers moving -> switch to pinch zoom
-				_two_finger_box_active = false
-				_box_drag_touch_id = -1
+		# Two-finger pinch-to-zoom & pan when both fingers move (keeps stationary-anchor taps clean)
+		if not _two_finger_pinching:
+			if m0 >= STATIONARY_THRESHOLD_PX and m1 >= STATIONARY_THRESHOLD_PX:
 				_two_finger_pinching = true
 				_prev_pinch_dist = p0.distance_to(p1)
 				_prev_pinch_mid = (p0 + p1) * 0.5
-			elif ev.index == _box_drag_touch_id:
-				_box_end_world = _screen_to_world(ev.position)
-				queue_redraw()
-				return
-
-		if not _two_finger_pinching and not _two_finger_box_active:
-			var m0_moving: bool = m0 >= STATIONARY_THRESHOLD_PX
-			var m1_moving: bool = m1 >= STATIONARY_THRESHOLD_PX
-			if m0_moving and m1_moving:
-				_two_finger_pinching = true
-				_prev_pinch_dist = p0.distance_to(p1)
-				_prev_pinch_mid = (p0 + p1) * 0.5
-			elif m0_moving != m1_moving and placement_building_id.is_empty() and active_spell_id.is_empty():
-				var drag_id: int = id0 if m0_moving else id1
-				_two_finger_box_active = true
-				_box_drag_touch_id = drag_id
-				var start_scr: Vector2 = _touch_starts.get(drag_id, _touches[drag_id])
-				_box_start_world = _screen_to_world(start_scr)
-				_box_end_world = _screen_to_world(_touches[drag_id])
-				queue_redraw()
-				return
 			else:
 				return
 
-		if _two_finger_pinching:
-			var cur_dist: float = maxf(10.0, p0.distance_to(p1))
-			var cur_mid: Vector2 = (p0 + p1) * 0.5
-			if _prev_pinch_dist > 10.0:
-				var factor: float = cur_dist / _prev_pinch_dist
-				_zoom_around_screen_point(cur_mid, factor)
-				camera.position -= (cur_mid - _prev_pinch_mid) / camera.zoom.x
-				_clamp_camera()
-			_prev_pinch_dist = cur_dist
-			_prev_pinch_mid = cur_mid
+		var cur_dist: float = maxf(10.0, p0.distance_to(p1))
+		var cur_mid: Vector2 = (p0 + p1) * 0.5
+		if _prev_pinch_dist > 10.0:
+			var factor: float = cur_dist / _prev_pinch_dist
+			_zoom_around_screen_point(cur_mid, factor)
+			camera.position -= (cur_mid - _prev_pinch_mid) / camera.zoom.x
+			_clamp_camera()
+		_prev_pinch_dist = cur_dist
+		_prev_pinch_mid = cur_mid
 		return
 
 	if ev.index == _primary_touch_id:
@@ -537,10 +551,15 @@ func _handle_screen_drag(ev: InputEventScreenDrag) -> void:
 			_update_placement_cell_from_screen(ev.position)
 			return
 		_touch_moved_px += ev.relative.length()
-		if _touch_box_active:
+		if _double_tap_drag_armed and disp >= 10.0:
+			_touch_box_active = true
+			_double_tap_drag_armed = false
 			_box_end_world = _screen_to_world(ev.position)
 			queue_redraw()
-		elif _touch_moved_px >= 8.0 and not _anchor_used_as_modifier:
+		elif _touch_box_active:
+			_box_end_world = _screen_to_world(ev.position)
+			queue_redraw()
+		elif _touch_moved_px >= 8.0 and not _anchor_used_as_modifier and not _double_tap_drag_armed:
 			var world_delta: Vector2 = -ev.relative / camera.zoom.x
 			camera.position += world_delta
 			_pan_velocity = -ev.velocity / camera.zoom.x * 0.35
@@ -630,6 +649,8 @@ func _handle_mouse_button(ev: InputEventMouseButton) -> void:
 			_box_start_world = _screen_to_world(ev.position)
 			_box_end_world = _box_start_world
 		else:
+			if not _mouse_left_down:
+				return
 			if _mouse_box_active:
 				_box_end_world = _screen_to_world(ev.position)
 				_select_in_world_rect(_make_rect(_box_start_world, _box_end_world))
