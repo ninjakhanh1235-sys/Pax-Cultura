@@ -60,7 +60,8 @@ jobs:
           mkdir -p "${HOME}/.config/godot" build/android
           keytool -genkeypair -v -keystore debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=PaxCultura,O=Dev,C=US"
           if [ -n "$KEYSTORE_B64" ]; then
-            echo "$KEYSTORE_B64" | base64 -d > release.keystore
+            printf '%s' "$KEYSTORE_B64" | tr -d '\r\n ' | base64 -d > release.keystore
+            keytool -list -keystore release.keystore -storepass "$KEYSTORE_PASS" -alias "$KEYSTORE_USER" > /dev/null
             KEYSTORE_PATH="$(pwd)/release.keystore"
             printf '\nkeystore/release="%s"\nkeystore/release_user="%s"\nkeystore/release_password="%s"\n' \
               "$KEYSTORE_PATH" "$KEYSTORE_USER" "$KEYSTORE_PASS" >> export_presets.cfg
