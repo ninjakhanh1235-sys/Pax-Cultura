@@ -61,15 +61,7 @@ void fragment() {
 
 	vec3 c_data = sample_cell(warped_cell);
 	int t = decode_terrain(c_data.r);
-	float elev = sample_smooth_elev(tile_pos);
 	float px_hash = hash21(world_px);
-	float tuft_hash = hash21(floor(world_px * 0.5));
-
-	// Neighbor elevation & terrain checks for shoreline foam and connected cliffs
-	float elev_s = sample_smooth_elev(tile_pos + vec2(0.0, 0.38));
-	float elev_n = sample_smooth_elev(tile_pos - vec2(0.0, 0.38));
-	int t_south = decode_terrain(sample_cell(warped_cell + vec2(0.0, 1.0)).r);
-	int t_north = decode_terrain(sample_cell(warped_cell - vec2(0.0, 1.0)).r);
 
 	vec3 col = vec3(0.40, 0.58, 0.28);
 
@@ -82,6 +74,8 @@ void fragment() {
 		}
 	} else if (t == 1) {
 		// SHALLOW WATER: turquoise shallows with crisp coastal foam where land is nearby
+		float elev = sample_smooth_elev(tile_pos);
+		int t_north = decode_terrain(sample_cell(warped_cell - vec2(0.0, 1.0)).r);
 		col = vec3(0.200, 0.420, 0.530);
 		if (elev > 0.385 || (t_north >= 2 && fract(tile_pos.y) < 0.22)) {
 			col = vec3(0.390, 0.690, 0.770); // Crisp shoreline foam
@@ -90,6 +84,7 @@ void fragment() {
 		}
 	} else if (t == 2) {
 		// WARM BEACH SAND: soft golden-tan shore with subtle warm pebbles
+		float elev = sample_smooth_elev(tile_pos);
 		col = vec3(0.865, 0.775, 0.565);
 		if (elev < 0.435) {
 			col = vec3(0.775, 0.660, 0.460); // Wet sand near shoreline
@@ -137,6 +132,7 @@ void fragment() {
 		}
 	} else if (t == 6) {
 		// HIGH GROUND PLATEAU: sunlit highland grass with connected stone cliff ONLY on south drop-off
+		int t_south = decode_terrain(sample_cell(warped_cell + vec2(0.0, 1.0)).r);
 		col = vec3(0.485, 0.645, 0.345);
 		if (n1 > 0.56) {
 			col = vec3(0.525, 0.680, 0.375);
@@ -154,7 +150,10 @@ void fragment() {
 		}
 	} else {
 		// UNIFIED LARGE STONE HILLS (t == 5): continuous multi-layered rocky hill mass
-		// Uses continuous elevation + N/S slope shading instead of repeated mini-mountains!
+		float elev = sample_smooth_elev(tile_pos);
+		float elev_s = sample_smooth_elev(tile_pos + vec2(0.0, 0.38));
+		int t_south = decode_terrain(sample_cell(warped_cell + vec2(0.0, 1.0)).r);
+		float tuft_hash = hash21(floor(world_px * 0.5));
 		float slope_s = clamp((elev - elev_s) * 18.0, -1.0, 1.0);
 		float ridge = clamp((elev - 0.78) * 4.8, 0.0, 1.0);
 		float rock_tex = value_noise(world_px * 0.22);

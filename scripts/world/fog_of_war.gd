@@ -29,6 +29,8 @@ var visibility_grid: PackedByteArray = PackedByteArray()
 
 var _fog_img: Image
 var _fog_tex: ImageTexture
+var _fog_dirty: bool = false
+var _full_vision_applied: bool = false
 var _refresh_timer: float = 0.0
 
 
@@ -51,6 +53,8 @@ func setup(p_world: WorldMap, p_player: Civilization, p_all_civs: Array, p_ruins
 	_fog_img = Image.create(map_w, map_h, false, Image.FORMAT_RGBA8)
 	_fog_img.fill(COLOR_UNEXPLORED)
 	_fog_tex = ImageTexture.create_from_image(_fog_img)
+	_fog_dirty = false
+	_full_vision_applied = false
 	refresh_vision()
 
 
@@ -76,11 +80,14 @@ func refresh_vision() -> void:
 	var full_vision: bool = player_civ.has_tech("orbital_networks")
 
 	# 1. Permanent vision: uncovered tiles stay VISIBLE even after units leave.
-	# Orbital Networks reveals the entire map immediately.
-	if full_vision:
+	# Orbital Networks reveals the entire map immediately (once, without looping every tick!).
+	if full_vision and not _full_vision_applied:
+		_full_vision_applied = true
 		visibility_grid.fill(VisState.VISIBLE)
+		_fog_img.fill(COLOR_VISIBLE)
+		_fog_dirty = true
 
-	# 2. Reveal sight circles around friendly citizens & buildings
+	# 2. Reveal sight circles around friendly citizens & buildings (only mutates newly uncovered pixels!)
 	if not full_vision:
 		for c_var in player_civ.citizens:
 			if is_instance_valid(c_var) and c_var is Node2D:
@@ -101,18 +108,11 @@ func refresh_vision() -> void:
 					base_r *= 1.30
 				_reveal_circle(cell, roundi(base_r))
 
-	# 3. Sync fog ImageTexture
-	for y in range(map_h):
-		var row_off: int = y * map_w
-		for x in range(map_w):
-			var st: int = int(visibility_grid[row_off + x])
-			if st == VisState.VISIBLE:
-				_fog_img.set_pixel(x, y, COLOR_VISIBLE)
-			elif st == VisState.EXPLORED:
-				_fog_img.set_pixel(x, y, COLOR_EXPLORED)
-			else:
-				_fog_img.set_pixel(x, y, COLOR_UNEXPLORED)
-	_fog_tex.update(_fog_img)
+	# 3. Upload fog ImageTexture ONLY when at least one new tile was uncovered
+	if _fog_dirty:
+		_fog_dirty = false
+		_fog_tex.update(_fog_img)
+		queue_redraw()
 
 	# 4. Apply visibility masking to enemy units (visible in discovered territory; stealthed scouts require close reveal) & buildings
 	for civ_var in all_civs:
@@ -147,8 +147,6 @@ func refresh_vision() -> void:
 			var a_cell: Vector2i = world_map.world_to_cell(a_node.global_position)
 			a_node.visible = (get_visibility(a_cell) != VisState.UNEXPLORED)
 
-	queue_redraw()
-
 
 func _reveal_circle(center: Vector2i, radius: int) -> void:
 	var r2: int = radius * radius
@@ -162,7 +160,11 @@ func _reveal_circle(center: Vector2i, radius: int) -> void:
 		for x in range(x0, x1 + 1):
 			var dx: int = x - center.x
 			if dx * dx + dy * dy <= r2:
-				visibility_grid[row_off + x] = VisState.VISIBLE
+				var idx: int = row_off + x
+				if visibility_grid[idx] != VisState.VISIBLE:
+					visibility_grid[idx] = VisState.VISIBLE
+					_fog_img.set_pixel(x, y, COLOR_VISIBLE)
+					_fog_dirty = true
 
 
 func _has_player_unit_near(world_pos: Vector2, max_dist: float) -> bool:

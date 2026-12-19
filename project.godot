@@ -11,18 +11,18 @@ config_version=5
 [application]
 
 config/name="Pax Cultura"
-config/version="0.6.0"
+config/version="0.6.1"
 run/main_scene="res://scenes/main/Main.tscn"
 config/features=PackedStringArray("4.8", "Mobile")
 config/icon="res://icon.svg"
 
 [display]
 
-window/size/viewport_width=1280
-window/size/viewport_height=720
+window/size/viewport_width=960
+window/size/viewport_height=540
 window/stretch/mode="canvas_items"
 window/stretch/aspect="expand"
-window/handheld/orientation=6
+window/handheld/orientation=4
 
 [gui]
 
