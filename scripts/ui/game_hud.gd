@@ -1032,19 +1032,29 @@ func _build_ui() -> void:
 	# --- TOP BAR ---
 	var top_bar := HBoxContainer.new()
 	top_bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	top_bar.add_theme_constant_override("separation", 6)
+	top_bar.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	top_bar.add_theme_constant_override("separation", 5)
 	root_vbox.add_child(top_bar)
 
 	var res_panel := _make_panel(Color("1b2632"), Color("576069"))
+	res_panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	res_panel.custom_minimum_size = Vector2(120, 0)
 	top_bar.add_child(res_panel)
 
+	var res_scroll := ScrollContainer.new()
+	res_scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	res_scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	res_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
+	res_scroll.follow_focus = false
+	res_panel.add_child(res_scroll)
+
 	var res_hbox := HBoxContainer.new()
-	res_hbox.add_theme_constant_override("separation", 6)
-	res_panel.add_child(res_hbox)
+	res_hbox.add_theme_constant_override("separation", 4)
+	res_scroll.add_child(res_hbox)
 
 	_ui_icons = PixelAtlasFactory.build_ui_icon_textures()
-	_civ_title_label = _make_label("Pax Settlement", Color("ffdf73"), 13)
-	_era_badge_label = _make_label("[Stone Age]", Color("c49a6c"), 12)
+	_civ_title_label = _make_label("Pax Settlement", Color("ffdf73"), 12)
+	_era_badge_label = _make_label("[Stone Age]", Color("c49a6c"), 11)
 	res_hbox.add_child(_civ_title_label)
 	res_hbox.add_child(_era_badge_label)
 
@@ -1084,16 +1094,11 @@ func _build_ui() -> void:
 	_rivals_label = riv_pill["label"]
 	res_hbox.add_child(riv_pill["panel"])
 
-	var top_spacer := Control.new()
-	top_spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	top_spacer.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	top_bar.add_child(top_spacer)
-
 	# Speed control buttons: ||, 1x, 2x, 4x
 	var spd_panel := _make_panel(Color("1b2632"), Color("576069"))
 	top_bar.add_child(spd_panel)
 	var spd_hbox := HBoxContainer.new()
-	spd_hbox.add_theme_constant_override("separation", 4)
+	spd_hbox.add_theme_constant_override("separation", 3)
 	spd_panel.add_child(spd_hbox)
 
 	var spd_defs: Array[Dictionary] = [
@@ -1104,12 +1109,12 @@ func _build_ui() -> void:
 	]
 	for sd in spd_defs:
 		var s_val: float = float(sd["val"])
-		var s_btn := _make_thumb_button(str(sd["txt"]), Vector2(40, 42), Color("284b63"))
+		var s_btn := _make_thumb_button(str(sd["txt"]), Vector2(34, 36), Color("284b63"))
 		s_btn.pressed.connect(func() -> void: speed_selected.emit(s_val))
 		spd_hbox.add_child(s_btn)
 		_speed_buttons[s_val] = s_btn
 
-	var council_btn := _make_thumb_button("Council", Vector2(78, 46), Color("7a3ba3"))
+	var council_btn := _make_thumb_button("Council", Vector2(64, 40), Color("7a3ba3"))
 	council_btn.pressed.connect(func() -> void:
 		var open_next: bool = not _ai_inspector_drawer.visible
 		_close_all_drawers()
@@ -1119,7 +1124,7 @@ func _build_ui() -> void:
 	)
 	top_bar.add_child(council_btn)
 
-	var gemini_btn := _make_thumb_button("Gemini", Vector2(74, 46), Color("257ec4"))
+	var gemini_btn := _make_thumb_button("Gemini", Vector2(60, 40), Color("257ec4"))
 	gemini_btn.pressed.connect(func() -> void:
 		var open_next: bool = not _gemini_modal.visible
 		_close_all_drawers()
@@ -1129,24 +1134,27 @@ func _build_ui() -> void:
 	)
 	top_bar.add_child(gemini_btn)
 
-	var new_map_btn := _make_thumb_button("New", Vector2(60, 46), Color("3e7343"))
+	var new_map_btn := _make_thumb_button("New", Vector2(48, 40), Color("3e7343"))
 	new_map_btn.pressed.connect(func() -> void: new_island_requested.emit())
 	top_bar.add_child(new_map_btn)
 
 	# --- WORLD CHRONICLE PROCLAMATION TICKER ---
 	var chronicle_panel := _make_panel(Color("141013"), Color("3c7899"))
 	chronicle_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	chronicle_panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	root_vbox.add_child(chronicle_panel)
 
 	var chron_hbox := HBoxContainer.new()
 	chron_hbox.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	chron_hbox.add_theme_constant_override("separation", 10)
+	chron_hbox.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	chron_hbox.add_theme_constant_override("separation", 8)
 	chronicle_panel.add_child(chron_hbox)
 
 	_ai_status_badge = _make_label("[Offline AI]", Color("4fd1b5"), 12)
 	_chronicle_speaker_label = _make_label("World Chronicle:", Color("ffdf73"), 12)
 	_chronicle_text_label = _make_label("Rival overlords are surveying the island...", Color("f2efe9"), 12)
 	_chronicle_text_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_chronicle_text_label.clip_text = true
 	_chronicle_text_label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	for lbl in [_ai_status_badge, _chronicle_speaker_label, _chronicle_text_label]:
 		chron_hbox.add_child(lbl)
@@ -1907,6 +1915,7 @@ func _build_ui() -> void:
 	# Bottom-Right Selection & Orders Panel (visible ONLY when >= 1 unit is selected)
 	_selection_panel = _make_panel(Color("1b2632"), Color("d4a237"))
 	_selection_panel.visible = false
+	_selection_panel.custom_minimum_size = Vector2(280, 0)
 	bottom_bar.add_child(_selection_panel)
 
 	var sel_vbox := VBoxContainer.new()
@@ -1917,8 +1926,10 @@ func _build_ui() -> void:
 	sel_hdr_row.add_theme_constant_override("separation", 6)
 	sel_vbox.add_child(sel_hdr_row)
 
-	_sel_header_label = _make_label("No Units Selected", Color("ffdf73"), 14)
+	_sel_header_label = _make_label("No Units Selected", Color("ffdf73"), 13)
 	_sel_header_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_sel_header_label.clip_text = true
+	_sel_header_label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	sel_hdr_row.add_child(_sel_header_label)
 
 	_deselect_btn = _make_thumb_button("X", Vector2(32, 28), Color("576069"))
@@ -1927,10 +1938,14 @@ func _build_ui() -> void:
 	sel_hdr_row.add_child(_deselect_btn)
 
 	_sel_detail_label = _make_label("", Color("f2efe9"), 12)
+	_sel_detail_label.clip_text = true
+	_sel_detail_label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	sel_vbox.add_child(_sel_detail_label)
 
 	_sel_stats_label = _make_label("", Color("4fd1b5"), 11)
 	_sel_stats_label.visible = false
+	_sel_stats_label.clip_text = true
+	_sel_stats_label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	sel_vbox.add_child(_sel_stats_label)
 
 	var action_hbox := HBoxContainer.new()
@@ -2089,10 +2104,10 @@ func _apply_safe_area_margins() -> void:
 	if win_size.x > 0 and win_size.y > 0 and safe.size.x > 0 and safe.size.y > 0:
 		var sx: float = vp_size.x / float(win_size.x)
 		var sy: float = vp_size.y / float(win_size.y)
-		m_left = maxi(12, roundi(float(safe.position.x) * sx))
-		m_top = maxi(12, roundi(float(safe.position.y) * sy))
-		m_right = maxi(12, roundi(float(win_size.x - safe.end.x) * sx))
-		m_bottom = maxi(12, roundi(float(win_size.y - safe.end.y) * sy))
+		m_left = clampi(roundi(float(safe.position.x) * sx), 8, 64)
+		m_top = clampi(roundi(float(safe.position.y) * sy), 8, 48)
+		m_right = clampi(roundi(float(win_size.x - safe.end.x) * sx), 8, 64)
+		m_bottom = clampi(roundi(float(win_size.y - safe.end.y) * sy), 8, 48)
 
 	_safe_margin.add_theme_constant_override("margin_left", m_left)
 	_safe_margin.add_theme_constant_override("margin_top", m_top)
@@ -2108,24 +2123,24 @@ func _make_resource_pill(icon_tex: Texture2D, initial_text: String, text_col: Co
 	sb.border_color = Color("383f47")
 	sb.set_border_width_all(1)
 	sb.set_corner_radius_all(4)
-	sb.content_margin_left = 5
-	sb.content_margin_right = 6
+	sb.content_margin_left = 4
+	sb.content_margin_right = 5
 	sb.content_margin_top = 2
 	sb.content_margin_bottom = 2
 	pill.add_theme_stylebox_override("panel", sb)
 
 	var hb := HBoxContainer.new()
-	hb.add_theme_constant_override("separation", 4)
+	hb.add_theme_constant_override("separation", 3)
 	pill.add_child(hb)
 
 	var tex_rect := TextureRect.new()
 	tex_rect.texture = icon_tex
-	tex_rect.custom_minimum_size = Vector2(18, 18)
+	tex_rect.custom_minimum_size = Vector2(16, 16)
 	tex_rect.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
 	tex_rect.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
 	hb.add_child(tex_rect)
 
-	var lbl := _make_label(initial_text, text_col, 13)
+	var lbl := _make_label(initial_text, text_col, 12)
 	hb.add_child(lbl)
 	return { "panel": pill, "label": lbl }
 
