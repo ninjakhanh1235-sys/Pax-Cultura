@@ -111,6 +111,7 @@ func _ready() -> void:
 	hud.confirm_build_requested.connect(input_controller.confirm_building_placement)
 	hud.cancel_build_requested.connect(input_controller.cancel_building_placement)
 	hud.train_unit_role_requested.connect(_on_train_unit_role_requested)
+	hud.upgrade_building_requested.connect(_on_upgrade_building_requested)
 	hud.unlock_node_requested.connect(_on_unlock_node_requested)
 	hud.recruit_specialist_requested.connect(_on_recruit_specialist_requested)
 	hud.research_tech_requested.connect(_on_research_tech_requested)
@@ -272,7 +273,7 @@ func start_new_island(seed_val: int) -> void:
 			rival_starting_citizens
 		)
 		var ai := CivTacticalAI.new()
-		ai.setup(rival, world_map, Callable(self, "place_building"), Callable(self, "execute_spell"), Callable(self, "execute_miracle"))
+		ai.setup(rival, world_map, Callable(self, "place_building"), Callable(self, "execute_spell"), Callable(self, "execute_miracle"), Callable(self, "upgrade_building_for_civ"))
 		rival_ais.append(ai)
 
 	_spawn_ancient_shrines(3)
@@ -297,6 +298,7 @@ func _create_civ(c_id: String, c_name: String, color: Color, home_cell: Vector2i
 	civ.drop_grimoire_callable = Callable(self, "spawn_dropped_grimoire")
 	civ.chronicle_notice.connect(_on_civ_chronicle_notice)
 	civ.eureka_sparked.connect(_on_civ_eureka_sparked)
+	civ.research_completed.connect(_on_civ_research_completed)
 	all_civs.append(civ)
 
 	place_building(civ, "town_hall", home_cell, true)
@@ -828,17 +830,37 @@ func _on_train_unit_role_requested(role_id: String) -> void:
 	if input_controller != null and is_instance_valid(input_controller.selected_building):
 		var sb: Node2D = input_controller.selected_building
 		var sb_id: String = str(sb.get("building_id"))
-		if (sb_id == "barracks" or sb_id == "mech_bay") and sb is Building:
+		if (sb_id == "training_grounds" or sb_id == "barracks" or sb_id == "mech_bay") and sb is Building:
 			trainer = sb
 	if trainer == null:
 		for b_var in player_civ.buildings:
 			if is_instance_valid(b_var) and b_var is Building and bool(b_var.get("is_constructed")):
 				var bid: String = str(b_var.get("building_id"))
-				if bid == "barracks" or bid == "mech_bay":
+				if bid == "training_grounds" or bid == "barracks" or bid == "mech_bay":
 					trainer = b_var
 					break
 	if trainer != null:
 		trainer.queue_unit_training(role_id)
+
+
+func upgrade_building_for_civ(building: Node2D) -> bool:
+	if not is_instance_valid(building) or not (building is Building):
+		return false
+	var b: Building = building
+	var target_id: String = b.get_upgrade_target_id()
+	if target_id.is_empty():
+		return false
+	var new_tex: Dictionary = _building_textures.get(target_id, {})
+	return b.upgrade_in_place(new_tex)
+
+
+func _on_upgrade_building_requested(building: Node2D) -> void:
+	if upgrade_building_for_civ(building):
+		var b: Building = building as Building
+		if player_civ != null and b != null:
+			player_civ.chronicle_notice.emit(player_civ, "Upgraded to %s!" % b.display_name)
+		if hud != null:
+			hud.update_selected_building(b)
 
 
 func _on_unlock_node_requested(node_id: String) -> void:
@@ -859,11 +881,85 @@ func _on_research_tech_requested(tech_id: String) -> void:
 			player_civ.set_active_research(tech_id)
 
 
-func _on_civ_eureka_sparked(civ: Civilization, _tech_id: String, citizen: Node2D, _trigger_action: String) -> void:
-	if civ == player_civ and projectile_pool != null:
+func _on_civ_eureka_sparked(civ: Civilization, tech_id: String, citizen: Node2D, _trigger_action: String) -> void:
+	# Grant immediate underpowered "free sample" in the world to build hype before research finishes
+	_grant_eureka_free_sample(civ, tech_id, citizen)
+
+	if civ != player_civ:
+		return
+	var is_idea: bool = EraCatalog.is_idea(tech_id)
+	var vfx_col: Color = Color("e68cf7") if is_idea else Color("ffdf73")
+	if projectile_pool != null:
 		var pos: Vector2 = citizen.global_position if is_instance_valid(citizen) else civ.get_drop_off_world_pos()
-		projectile_pool.spawn_burst(pos, 26.0, Color("ffdf73"))
-		projectile_pool.spawn_rising_motes(pos, 22.0, Color("ffdf73"), "spark", 14)
+		projectile_pool.spawn_burst(pos, 30.0, vfx_col)
+		projectile_pool.spawn_rising_motes(pos, 26.0, vfx_col, "spark", 18)
+	if hud != null:
+		var c_name: String = ""
+		if is_instance_valid(citizen):
+			c_name = str(citizen.get("citizen_name"))
+		if c_name.is_empty() and not civ.citizens.is_empty() and is_instance_valid(civ.citizens[0]):
+			c_name = str(civ.citizens[0].get("citizen_name"))
+		hud.show_eureka_banner(tech_id, c_name)
+
+
+func _grant_eureka_free_sample(civ: Civilization, tech_id: String, inventor: Node2D) -> void:
+	if civ == null:
+		return
+	var target_c: Citizen = inventor as Citizen if is_instance_valid(inventor) and inventor is Citizen else null
+	if target_c == null:
+		for c_var in civ.citizens:
+			if is_instance_valid(c_var) and c_var is Citizen:
+				target_c = c_var
+				break
+
+	match tech_id:
+		"stone_tools":
+			if target_c != null:
+				target_c.has_stone_tools_sample = true
+				target_c.queue_redraw()
+		"controlled_fire":
+			if target_c != null:
+				target_c.has_torch_sample = true
+				target_c.refresh_stats_from_civ(false)
+			if is_instance_valid(civ.town_hall):
+				civ.town_hall.queue_redraw()
+		"domestication":
+			# Tame the nearest wild animal (or spawn a small tame companion) and send it trotting to Town Hall!
+			var spawn_pos: Vector2 = target_c.global_position if target_c != null else civ.get_drop_off_world_pos() + Vector2(28, 10)
+			var nearest_a: WildAnimal = null
+			var best_d: float = 220.0
+			for a_var in wild_animals:
+				if is_instance_valid(a_var) and a_var is WildAnimal:
+					var d: float = (a_var as Node2D).global_position.distance_to(spawn_pos)
+					if d < best_d:
+						best_d = d
+						nearest_a = a_var
+			if nearest_a != null:
+				spawn_pos = nearest_a.global_position
+				wild_animals.erase(nearest_a)
+				nearest_a.queue_free()
+			var tame_pup: Citizen = spawn_citizen_for_civ(civ, "dog")
+			if tame_pup != null:
+				tame_pup.is_tame_sample = true
+				tame_pup.global_position = spawn_pos
+				tame_pup.refresh_stats_from_civ(true)
+				tame_pup.issue_move_order(civ.get_drop_off_world_pos() + Vector2(18, 12))
+		"foraging":
+			if world_map != null:
+				world_map.sprout_fertility_flora(civ.home_cell, 4, 2)
+
+
+func _on_civ_research_completed(civ: Civilization, tech_id: String) -> void:
+	if is_instance_valid(civ.town_hall):
+		civ.town_hall.queue_redraw()
+	if civ != player_civ:
+		return
+	if projectile_pool != null:
+		var pos: Vector2 = civ.get_drop_off_world_pos()
+		projectile_pool.spawn_burst(pos, 36.0, Color("a3c95b"))
+		projectile_pool.spawn_rising_motes(pos, 32.0, Color("ffdf73"), "spark", 22)
+	if hud != null:
+		hud.show_invention_complete_banner(tech_id)
 
 
 func _on_advance_era_requested() -> void:

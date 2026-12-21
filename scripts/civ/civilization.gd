@@ -65,6 +65,9 @@ var food_float: float = 22.0
 var food_prod_per_sec: float = 0.0
 var food_cons_per_sec: float = 0.0
 var net_food_per_sec: float = 0.0
+const FOOD_RATE_WINDOW_SEC: float = 20.0
+var _food_sim_clock: float = 0.0
+var _recent_food_deposits: Array[Dictionary] = [] # [{ "t": float, "amt": float }]
 
 ## Open Hybrid Progression state (Legacy Phase 3-5)
 var unlocked_nodes: Dictionary = {} # node_id -> true
@@ -82,8 +85,11 @@ var active_research_id: String = "" # strictly ONE active project at a time
 var eureka_pity: Dictionary = {} # tech_id -> float (hidden pity accumulator)
 var _eureka_rng := RandomNumberGenerator.new()
 var _research_ui_accum: float = 0.0
-const EUREKA_SPARK_COOLDOWN_SEC: float = 35.0
-var _eureka_cooldown_timer: float = 0.0
+const EUREKA_SPARK_COOLDOWN_SEC: float = 90.0
+const STORY_EUREKA_COOLDOWN_SEC: float = 60.0
+const STORY_TRIGGER_RATE_LIMIT_SEC: float = 30.0
+var _eureka_cooldown_timer: float = 45.0 # Opening grace period so first Eureka feels earned
+var _story_trigger_cooldowns: Dictionary = {} # story_id -> float seconds remaining
 var faith_points: float = 0.0
 var fervor_timer: float = 0.0
 var age_of_miracles_timer: float = 0.0
@@ -127,6 +133,10 @@ const PASSIVE_KNOWLEDGE_INTERVAL: float = 8.0
 var _growth_timer: float = 0.0
 var _passive_knowledge_timer: float = 0.0
 var _next_train_archer: bool = false
+var _overflow_sales_count: int = 0
+var _was_starving: bool = false
+var had_first_contact: bool = false
+var _had_first_loss: bool = false
 
 
 func setup(p_id: String, p_name: String, p_color: Color, p_home_cell: Vector2i, p_archetype: String = "balanced") -> void:
@@ -148,6 +158,17 @@ func tick_civilization(delta: float) -> void:
 		age_of_miracles_timer = maxf(0.0, age_of_miracles_timer - delta)
 	if _eureka_cooldown_timer > 0.0:
 		_eureka_cooldown_timer = maxf(0.0, _eureka_cooldown_timer - delta)
+	if not _story_trigger_cooldowns.is_empty():
+		var expired_keys: Array[String] = []
+		for sk_var in _story_trigger_cooldowns.keys():
+			var sk: String = str(sk_var)
+			var rem: float = float(_story_trigger_cooldowns[sk]) - delta
+			if rem <= 0.0:
+				expired_keys.append(sk)
+			else:
+				_story_trigger_cooldowns[sk] = rem
+		for ek in expired_keys:
+			_story_trigger_cooldowns.erase(ek)
 	if heresy_level > 0.0:
 		heresy_level = maxf(0.0, heresy_level - 0.5 * delta)
 	_unrest_timer = 0.0
@@ -190,6 +211,8 @@ func tick_civilization(delta: float) -> void:
 					consume_food(18)
 					spawn_citizen_callable.call(self, "worker")
 					record_eureka_action("birth_citizen", null)
+					if citizens.size() >= 10:
+						record_story_eureka("growing_town", null)
 					if get_holy_tier() > 0:
 						apply_fp_event("prosperity_birth")
 
@@ -304,6 +327,8 @@ func recalculate_pop_cap() -> void:
 			var b_id: String = str(b_var.get("building_id"))
 			var def: Dictionary = BuildingCatalog.get_def(b_id)
 			total += int(def.get("pop_bonus", 0))
+	if has_tech("code_of_laws") and is_instance_valid(town_hall):
+		total += 2
 	pop_cap = clampi(maxi(4, total), 4, max_pop_limit)
 	stockpiles_changed.emit(self)
 
@@ -317,6 +342,8 @@ func recalculate_storage_cap() -> void:
 			var b_id: String = str(b_var.get("building_id"))
 			var def: Dictionary = BuildingCatalog.get_def(b_id)
 			total += int(def.get("storage_bonus", 0))
+	if has_tech("pottery"):
+		total += 40
 	storage_max_total = maxi(150, total)
 	# Trim caps if a Shed House was destroyed and allocated > max
 	var excess_cap: int = get_allocated_storage_cap() - storage_max_total
@@ -441,12 +468,32 @@ func spend_cost(cost: Dictionary) -> bool:
 	return true
 
 
+func get_overflow_gold_mult() -> float:
+	return 1.25 if has_tech("currency") else 1.0
+
+
+func get_building_upgrade_cost_mult() -> float:
+	return 0.85 if has_tech("currency") else 1.0
+
+
+func _award_overflow_sale_gold(key: String, amount: int) -> void:
+	if amount <= 0:
+		return
+	var earned: int = maxi(1, roundi(float(amount * get_sell_price(key)) * get_overflow_gold_mult()))
+	stockpiles["gold"] = int(stockpiles.get("gold", 0)) + earned
+	_overflow_sales_count += 1
+	if key == "food":
+		record_story_eureka("overflow_waste", null)
+	if _overflow_sales_count >= 5:
+		record_story_eureka("surplus_trade", null)
+
+
 func deposit_at_capital(key: String, amount: int) -> void:
 	if amount <= 0 or key.is_empty():
 		return
 	# All physical trade/craft materials deposited at the Capital are automatically sold for Gold!
 	if key == "wood" or key == "stone" or key == "ore" or key == "oil":
-		stockpiles["gold"] = int(stockpiles.get("gold", 0)) + amount * get_sell_price(key)
+		_award_overflow_sale_gold(key, amount)
 		stockpiles_changed.emit(self)
 		return
 	deposit_resource(key, amount)
@@ -550,12 +597,13 @@ func deposit_resource(key: String, amount: int) -> void:
 			return
 		var cap: int = int(resource_caps.get(key, 50))
 		if key == "food":
+			_recent_food_deposits.append({ "t": _food_sim_clock, "amt": float(amount) })
 			food_float = maxf(0.0, food_float + float(amount))
 			var new_f: int = int(floorf(food_float))
 			if new_f > cap:
 				var ov_f: int = new_f - cap
 				food_float = maxf(0.0, food_float - float(ov_f))
-				stockpiles["gold"] = int(stockpiles.get("gold", 0)) + ov_f * get_sell_price("food")
+				_award_overflow_sale_gold("food", ov_f)
 			stockpiles["food"] = int(floorf(food_float))
 		else:
 			var cur_val: int = int(stockpiles.get(key, 0))
@@ -563,7 +611,7 @@ func deposit_resource(key: String, amount: int) -> void:
 			if total_val > cap:
 				var ov: int = total_val - cap
 				stockpiles[key] = cap
-				stockpiles["gold"] = int(stockpiles.get("gold", 0)) + ov * get_sell_price(key)
+				_award_overflow_sale_gold(key, ov)
 			else:
 				stockpiles[key] = total_val
 		stockpiles_changed.emit(self)
@@ -584,15 +632,26 @@ func consume_food(requested: int) -> int:
 
 
 func _tick_food_economy(delta: float) -> void:
+	_food_sim_clock += delta
+	# Prune rolling 20s window of discrete food deliveries (foraging, hunting, miracles)
+	var cutoff: float = _food_sim_clock - FOOD_RATE_WINDOW_SEC
+	while not _recent_food_deposits.is_empty() and float(_recent_food_deposits[0]["t"]) < cutoff:
+		_recent_food_deposits.pop_front()
+	var recent_forage_total: float = 0.0
+	for entry in _recent_food_deposits:
+		recent_forage_total += float(entry["amt"])
+	var window_span: float = clampf(_food_sim_clock, 5.0, FOOD_RATE_WINDOW_SEC)
+	var forage_rate: float = recent_forage_total / window_span
+
 	# Keep food_float synced if external code mutated stockpiles["food"] directly
 	var int_food: int = int(stockpiles.get("food", 0))
 	if absf(food_float - float(int_food)) > 1.05:
 		food_float = float(maxi(0, int_food))
 
-	var prod: float = 0.0
+	var farm_prod: float = 0.0
 	for b_var in buildings:
 		if is_instance_valid(b_var) and b_var.has_method("get_farm_food_per_sec"):
-			prod += float(b_var.call("get_farm_food_per_sec"))
+			farm_prod += float(b_var.call("get_farm_food_per_sec"))
 
 	var bio_units: int = 0
 	for c_var in citizens:
@@ -601,18 +660,29 @@ func _tick_food_economy(delta: float) -> void:
 			if r != "stone_golem" and r != "radiant_avatar" and r != "tank" and r != "mech" and r != "catapult" and r != "cannon":
 				bio_units += 1
 
-	food_prod_per_sec = prod
-	food_cons_per_sec = float(bio_units) * FOOD_UPKEEP_PER_UNIT_SEC
+	var upkeep_per_unit: float = FOOD_UPKEEP_PER_UNIT_SEC * (0.80 if has_tech("controlled_fire") else 1.0)
+	food_cons_per_sec = float(bio_units) * upkeep_per_unit
+	# Reported rate includes both continuous Farms/Pastures AND rolling foraging/hunting deliveries
+	food_prod_per_sec = farm_prod + forage_rate
 	net_food_per_sec = food_prod_per_sec - food_cons_per_sec
 
+	var currently_starving: bool = is_starving()
+	if _was_starving and not currently_starving and count_buildings("farm", false) > 0:
+		record_story_eureka("drought_lesson", null)
+		if has_tech("iron_smelting"):
+			record_story_eureka("famine_recovery", null)
+	_was_starving = currently_starving
+
+	# Apply ONLY continuous farm production minus upkeep to food_float (foraged food was already added in deposit_resource)
+	var continuous_net: float = farm_prod - food_cons_per_sec
 	var prev_int: int = int(floorf(food_float))
-	food_float = maxf(0.0, food_float + net_food_per_sec * delta)
+	food_float = maxf(0.0, food_float + continuous_net * delta)
 	var food_cap: int = 0 if is_auto_sell("food") else int(resource_caps.get("food", 50))
 	var new_int: int = int(floorf(food_float))
 	if new_int > food_cap:
 		var ov_food: int = new_int - food_cap
 		food_float = maxf(0.0, food_float - float(ov_food))
-		stockpiles["gold"] = int(stockpiles.get("gold", 0)) + ov_food * get_sell_price("food")
+		_award_overflow_sale_gold("food", ov_food)
 		new_int = int(floorf(food_float))
 		stockpiles["food"] = new_int
 		stockpiles_changed.emit(self)
@@ -705,7 +775,7 @@ func count_modes() -> Dictionary:
 
 
 func try_train_military(force_manual: bool = false) -> bool:
-	if count_buildings("barracks", false) <= 0 and count_buildings("mech_bay", false) <= 0:
+	if count_buildings("training_grounds", false) <= 0 and count_buildings("barracks", false) <= 0 and count_buildings("mech_bay", false) <= 0:
 		return false
 	if not promote_citizen_callable.is_valid():
 		return false
@@ -732,35 +802,33 @@ func try_train_military(force_manual: bool = false) -> bool:
 
 func get_frontline_unit_role() -> String:
 	var era_idx: int = EraCatalog.get_era_index(current_era)
-	if era_idx >= 5 or has_tech("plasma_weapons"):
+	if era_idx >= 6 or has_tech("plasma_weapons"):
 		return "plasma_trooper"
-	if era_idx >= 4 or has_tech("radio"):
+	if era_idx >= 5 or has_tech("radio"):
 		return "rifleman"
-	if era_idx >= 3 or has_tech("gunpowder"):
+	if era_idx >= 4 or has_tech("gunpowder"):
 		return "musketeer"
 	if era_idx >= 2 or has_tech("iron_smelting"):
 		return "knight"
 	if era_idx >= 1 or has_tech("bronze_working") or has_unlock("metallurgy"):
 		return "swordsman"
-	if has_tech("stoneworking"):
+	if has_tech("stone_tools") or has_tech("stoneworking"):
 		return "spearman"
 	return "clubman"
 
 
 func get_ranged_unit_role() -> String:
 	var era_idx: int = EraCatalog.get_era_index(current_era)
-	if era_idx >= 5 or has_tech("plasma_weapons"):
+	if era_idx >= 6 or has_tech("plasma_weapons"):
 		return "plasma_trooper"
-	if era_idx >= 4 or has_tech("radio"):
+	if era_idx >= 5 or has_tech("radio"):
 		return "rifleman"
-	if era_idx >= 3 or has_tech("gunpowder"):
+	if era_idx >= 4 or has_tech("gunpowder"):
 		return "musketeer"
 	if has_tech("feudalism"):
 		return "crossbowman"
-	if era_idx >= 1 or has_tech("the_wheel"):
+	if has_tech("hunting") or era_idx >= 1:
 		return "archer"
-	if has_tech("hunting"):
-		return "hunter"
 	return "slingshotter"
 
 
@@ -1048,16 +1116,33 @@ func get_average_intelligence() -> float:
 	return total_int / float(count_u)
 
 
+func get_parental_inheritance_weight() -> float:
+	return 0.35 if has_tech("language") else 0.25
+
+
+func get_spell_passdown_range() -> float:
+	return 112.0 if has_tech("language") else 56.0
+
+
+func get_stat_xp_cap_mult(stat_key: String) -> float:
+	if has_tech("philosophy") and (stat_key == "intelligence" or stat_key == "magic_aptitude" or stat_key == "faith"):
+		return 1.40
+	return CitizenStats.XP_CAP_MULTIPLIER
+
+
 func get_eureka_infra_multiplier() -> float:
 	var lib_n: int = count_buildings("library", false)
 	var sch_n: int = count_buildings("school", false)
 	var base_mult: float = 1.0 + minf(0.75, float(lib_n) * 0.25) + minf(0.45, float(sch_n) * 0.15)
+	if has_tech("language"):
+		base_mult *= 1.15
 	return base_mult * float(alignment_state.get("eureka_chance_mult", 1.0))
 
 
 func get_research_rate_per_sec() -> float:
 	var avg_int: float = get_average_intelligence()
 	var rate: float = 0.35 + (avg_int / 100.0) * 0.65 + minf(0.60, float(citizens.size()) * 0.04)
+	var phil_mult: float = 1.20 if has_tech("philosophy") else 1.0
 
 	# Staffed Schools & Libraries directly accelerate active research scaled by the worker's Intelligence
 	for c_var in citizens:
@@ -1072,15 +1157,62 @@ func get_research_rate_per_sec() -> float:
 		if b_id == "school" or b_id == "library":
 			var c_int: float = float(c_var.call("get_stat", "intelligence")) if c_var.has_method("get_stat") else 50.0
 			if b_id == "school":
-				rate += 0.85 + (c_int / 100.0) * 1.45
+				rate += (0.85 + (c_int / 100.0) * 1.45) * phil_mult
 			else:
-				rate += 0.70 + (c_int / 100.0) * 1.25
+				rate += (0.70 + (c_int / 100.0) * 1.25) * phil_mult
 
 	var lib_n: int = count_buildings("library", false)
 	var sch_n: int = count_buildings("school", false)
 	var infra_mult: float = 1.0 + minf(0.66, float(lib_n) * 0.22) + minf(0.36, float(sch_n) * 0.12)
 	var mix_mult: float = float(alignment_state.get("research_speed_mult", 1.0))
+	if has_tech("code_of_laws") and mix_mult > 1.0:
+		mix_mult += 0.10
 	return rate * infra_mult * mix_mult
+
+
+func _get_backlog_spark_mult() -> float:
+	var waiting: int = discovered_ideas.size()
+	if waiting >= 4:
+		return 0.15
+	if waiting >= 2:
+		return 0.35
+	return 1.0
+
+
+func record_story_eureka(story_id: String, actor: Node2D = null, bypass_cooldown: bool = false, rate_limit_override: float = -1.0, min_chance: float = 0.0) -> String:
+	if float(_story_trigger_cooldowns.get(story_id, 0.0)) > 0.0:
+		return ""
+	var eligible: Array[String] = EraCatalog.get_eligible_story_techs(story_id, researched_techs, discovered_ideas)
+	if eligible.is_empty():
+		return ""
+	var rl: float = rate_limit_override if rate_limit_override >= 0.0 else STORY_TRIGGER_RATE_LIMIT_SEC
+	_story_trigger_cooldowns[story_id] = rl
+
+	var actor_int: float = get_average_intelligence()
+	if is_instance_valid(actor) and actor.has_method("get_stat"):
+		actor_int = float(actor.call("get_stat", "intelligence"))
+	var backlog_mult: float = 1.0 if bypass_cooldown else _get_backlog_spark_mult()
+	var story_p: float = clampf(0.25 + (actor_int / 100.0) * 0.25, 0.25, 0.50) * backlog_mult
+	if min_chance > 0.0:
+		story_p = clampf(min_chance + (actor_int / 100.0) * 0.15, min_chance, 0.95)
+	if has_tech("language"):
+		story_p = minf(0.95, story_p * 1.15)
+
+	for t_id in eligible:
+		var tdef: Dictionary = EraCatalog.get_tech_def(t_id)
+		var prev_pity: float = float(eureka_pity.get(t_id, 0.0))
+		var next_pity: float = prev_pity + 45.0
+		eureka_pity[t_id] = next_pity
+		var pity_req: float = maxf(1.0, float(tdef.get("pity_threshold", 90.0)))
+		# Always bank the +45 pity; routine story triggers respect global cooldown, deliberate stunts bypass it
+		if not bypass_cooldown and _eureka_cooldown_timer > 0.0:
+			continue
+		if next_pity >= pity_req or _eureka_rng.randf() < story_p:
+			spark_idea(t_id, story_id, actor)
+			if not bypass_cooldown:
+				_eureka_cooldown_timer = STORY_EUREKA_COOLDOWN_SEC
+			return t_id
+	return ""
 
 
 func record_eureka_action(action_id: String, actor: Node2D = null) -> String:
@@ -1104,8 +1236,8 @@ func record_eureka_action(action_id: String, actor: Node2D = null) -> String:
 		var pity_ratio: float = next_pity / pity_req
 		if _eureka_cooldown_timer > 0.0:
 			continue
-		var base_p: float = float(tdef.get("eureka_base_chance", 0.008))
-		var roll_p: float = 1.0 if pity_ratio >= 1.0 else minf(0.50, base_p * int_mult * infra_mult * (1.0 + pity_ratio * pity_ratio * 2.5))
+		var base_p: float = float(tdef.get("eureka_base_chance", 0.008)) * _get_backlog_spark_mult()
+		var roll_p: float = 1.0 if pity_ratio >= 1.0 else minf(0.45, base_p * int_mult * infra_mult * (1.0 + pity_ratio * pity_ratio * 2.5))
 		if _eureka_rng.randf() < roll_p:
 			spark_idea(t_id, action_id, actor)
 			_eureka_cooldown_timer = EUREKA_SPARK_COOLDOWN_SEC
@@ -1197,6 +1329,12 @@ func _complete_research(tech_id: String) -> void:
 		for b_var in buildings:
 			if is_instance_valid(b_var) and b_var.has_method("refresh_max_hp_from_civ"):
 				b_var.call("refresh_max_hp_from_civ")
+	if tech_id == "pottery":
+		recalculate_storage_cap()
+		resource_caps["food"] = int(resource_caps.get("food", 50)) + 40
+	if tech_id == "code_of_laws":
+		recalculate_pop_cap()
+		recalculate_alignment()
 	for c_var in citizens:
 		if is_instance_valid(c_var) and c_var.has_method("refresh_stats_from_civ"):
 			c_var.call("refresh_stats_from_civ", false)
@@ -1325,6 +1463,8 @@ func add_faith_points(amount: float, _reason: String = "") -> void:
 
 func apply_fp_event(event_id: String) -> float:
 	var delta_fp: float = MiracleCatalog.get_fp_event_delta(event_id)
+	if event_id == "citizen_killed" and has_tech("burial_rites"):
+		delta_fp = 2.0
 	if event_id == "miracle_answered":
 		fervor_timer = maxf(fervor_timer, 10.0)
 	elif event_id == "heresy_cast":
@@ -1390,6 +1530,15 @@ func record_fallen_citizen(pos: Vector2, c_role: String) -> void:
 	recent_fallen.append({ "pos": pos, "role": c_role })
 	if recent_fallen.size() > 12:
 		recent_fallen.pop_front()
+	if not _had_first_loss:
+		_had_first_loss = true
+		record_story_eureka("first_loss", null)
+	# Shaman Vigil of the Fallen: nearby Shamans grant a burst of FP and resolve XP
+	for c_var in citizens:
+		if is_instance_valid(c_var) and str(c_var.get("role")) == "shaman":
+			if (c_var as Node2D).global_position.distance_to(pos) <= 140.0:
+				add_faith_points(3.0, "shaman_vigil")
+				break
 
 
 func archive_spell(spell: Dictionary) -> bool:
@@ -1423,6 +1572,7 @@ func record_lost_unarchived_spell(spell: Dictionary) -> Dictionary:
 		"element": str(spell.get("element", "void")),
 	}
 	lost_lore.append(lore_entry)
+	record_story_eureka("lost_lore", null)
 	chronicle_notice.emit(self, "%s has been forgotten." % str(lore_entry["name"]))
 	progression_changed.emit(self)
 	return lore_entry
@@ -1497,6 +1647,13 @@ func recalculate_alignment() -> Dictionary:
 	var has_magic: bool = not spell_archive.is_empty() or float(path_investments.get("magic", 0.0)) >= 15.0
 	var has_faith: bool = get_holy_tier() > 0 or faith_points > 0.0 or float(path_investments.get("faith", 0.0)) >= 15.0
 	alignment_state = PathAlignment.evaluate(path_investments, current_era, has_magic, has_faith)
+	if has_tech("code_of_laws"):
+		var syns: Array = alignment_state.get("synergies", [])
+		if not syns.is_empty():
+			alignment_state["fp_income_mult"] = float(alignment_state.get("fp_income_mult", 1.0)) + 0.10
+			alignment_state["research_speed_mult"] = float(alignment_state.get("research_speed_mult", 1.0)) + 0.10
+	if alignment_state.get("synergies", []).has("pax_harmony"):
+		record_story_eureka("three_pillar_synthesis", null)
 	return alignment_state
 
 

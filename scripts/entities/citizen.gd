@@ -20,7 +20,21 @@ const CARGO_COLORS: Dictionary = {
 	"devotion": Color("ffdf73"),
 }
 
+const CITIZEN_NAMES: Array[String] = [
+	"Alden", "Bram", "Cora", "Daria", "Elowen", "Finn", "Garrick", "Hilda",
+	"Ivo", "Jora", "Kael", "Lyra", "Maren", "Nolan", "Orin", "Petra",
+	"Quinn", "Rowan", "Sera", "Tamsin", "Ulric", "Veda", "Wren", "Yara",
+	"Zane", "Anya", "Bryn", "Cedric", "Dora", "Eamon", "Freya", "Gideon",
+	"Hal", "Iris", "Jude", "Kira", "Leif", "Mira", "Nora", "Owen",
+]
+
 var citizen_id: int = 0
+var citizen_name: String = ""
+var has_stone_tools_sample: bool = false
+var has_torch_sample: bool = false
+var is_tame_sample: bool = false
+var _chat_bubble_timer: float = 0.0
+var _chat_check_timer: float = 0.0
 var civ: Civilization
 var world_map: WorldMap
 var projectile_pool: ProjectilePool
@@ -83,6 +97,9 @@ var _weapon_pivot: Node2D
 var _weapon_sprite: Sprite2D
 var _offhand_pivot: Node2D
 var _offhand_sprite: Sprite2D
+var _tool_pivot: Node2D
+var _tool_sprite: Sprite2D
+var _active_tool_key: String = ""
 var _weapon_base_pivot: Vector2 = Vector2(4.0, -5.0)
 var _offhand_base_pivot: Vector2 = Vector2(-4.0, -5.0)
 var _weapon_style: String = ""
@@ -151,6 +168,18 @@ func setup(
 		_offhand_sprite.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
 		_offhand_pivot.add_child(_offhand_sprite)
 
+	if _tool_pivot == null:
+		_tool_pivot = Node2D.new()
+		_tool_pivot.name = "WorkToolPivot"
+		_tool_pivot.z_index = 2
+		_sprite.add_child(_tool_pivot)
+		_tool_sprite = Sprite2D.new()
+		_tool_sprite.name = "WorkToolSprite"
+		_tool_sprite.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+		_tool_sprite.offset = Vector2(0.0, -4.0)
+		_tool_sprite.visible = false
+		_tool_pivot.add_child(_tool_sprite)
+
 	_sprite.offset = Vector2(0, -6)
 	_shader_mat = ShaderMaterial.new()
 	_shader_mat.shader = TEAM_SHADER
@@ -158,6 +187,8 @@ func setup(
 	_sprite.material = _shader_mat
 
 	_magic_rng.seed = int(citizen_id * 9973 + 1337)
+	var name_idx: int = abs(int(citizen_id * 7 + (civ.civ_id.hash() if civ != null else 0))) % CITIZEN_NAMES.size()
+	citizen_name = CITIZEN_NAMES[name_idx]
 	init_magic_profile()
 	apply_role(p_role, textures)
 
@@ -206,7 +237,8 @@ func refresh_stats_from_civ(refill_hp: bool = false) -> void:
 		speed_mult *= 1.10
 	var range_mult: float = 1.15 if (civ != null and civ.has_tech("radio")) else 1.0
 	var plasma_mult: float = 1.30 if (civ != null and civ.has_tech("plasma_weapons")) else 1.0
-	carry_capacity = 7 if (civ != null and civ.has_tech("the_wheel")) else 5
+	var breed_mult: float = 1.15 if (civ != null and civ.has_tech("selective_breeding")) else 1.0
+	carry_capacity = 21 if role == "wagon" else (7 if (civ != null and civ.has_tech("the_wheel")) else 5)
 
 	var magitek: bool = civ != null and civ.has_synergy("magitek")
 	var crusader: bool = civ != null and civ.has_synergy("crusader_order")
@@ -247,11 +279,11 @@ func refresh_stats_from_civ(refill_hp: bool = false) -> void:
 			attack_cooldown = 1.12
 			move_speed = 50.0 * speed_mult
 		"knight":
-			max_hp = 245.0
+			max_hp = 245.0 * breed_mult
 			attack_damage = 28.0 + (5.0 if magitek else 0.0)
 			attack_range = 24.0
 			attack_cooldown = 0.86
-			move_speed = 58.0 * speed_mult
+			move_speed = 58.0 * speed_mult * breed_mult
 		"crossbowman":
 			max_hp = 130.0
 			attack_damage = 18.0
@@ -361,12 +393,54 @@ func refresh_stats_from_civ(refill_hp: bool = false) -> void:
 			attack_range = 20.0
 			attack_cooldown = 1.15
 			move_speed = 41.0 * speed_mult
+		"torchbearer":
+			max_hp = 95.0
+			attack_damage = 12.0
+			attack_range = 20.0
+			attack_cooldown = 0.90
+			move_speed = 54.0 * speed_mult
+		"shaman":
+			max_hp = 85.0
+			attack_damage = 0.0
+			attack_range = 0.0
+			attack_cooldown = 1.0
+			move_speed = 49.0 * speed_mult
+		"dog":
+			max_hp = 75.0 * breed_mult
+			attack_damage = 11.0
+			attack_range = 18.0
+			attack_cooldown = 0.72
+			move_speed = 62.0 * speed_mult * breed_mult
+		"horseman":
+			max_hp = 155.0 * breed_mult
+			attack_damage = 17.0
+			attack_range = 22.0
+			attack_cooldown = 0.88
+			move_speed = 64.0 * speed_mult * breed_mult
+		"chariot":
+			max_hp = 195.0 * breed_mult
+			attack_damage = 22.0
+			attack_range = 84.0 * range_mult
+			attack_cooldown = 1.05
+			move_speed = 66.0 * speed_mult * breed_mult
+		"wagon":
+			max_hp = 160.0 * breed_mult
+			attack_damage = 0.0
+			attack_range = 0.0
+			attack_cooldown = 1.0
+			move_speed = 54.0 * speed_mult * breed_mult
 		_:
 			max_hp = 100.0
 			attack_damage = 7.0 + (5.0 if magitek else 0.0)
 			attack_range = 20.0
 			attack_cooldown = 1.10
 			move_speed = 46.0 * speed_mult
+
+	if is_tame_sample:
+		max_hp = roundf(max_hp * 0.55)
+		attack_damage = roundf(attack_damage * 0.55)
+	if has_torch_sample:
+		attack_damage += 2.0
 
 	if _sprite != null:
 		_sprite.modulate.a = 0.78 if role == "scout" else 1.0
@@ -422,6 +496,19 @@ func _process(delta: float) -> void:
 	else:
 		stamina = minf(100.0, stamina + 5.5 * delta)
 
+	# Language Idea: idle citizens chatting near Town Hall show tiny speech-bubble emotes
+	if _chat_bubble_timer > 0.0:
+		_chat_bubble_timer = maxf(0.0, _chat_bubble_timer - delta)
+		queue_redraw()
+	elif state == State.IDLE and civ != null and civ.has_tech("language"):
+		_chat_check_timer += delta
+		if _chat_check_timer >= 3.2:
+			_chat_check_timer = 0.0
+			var near_hall: bool = global_position.distance_to(civ.get_drop_off_world_pos()) <= 96.0
+			if near_hall and _magic_rng.randf() < 0.30:
+				_chat_bubble_timer = 2.6
+				queue_redraw()
+
 	# Indirect visual tells (no numbers): high-Faith idle shimmer & high-Magic crystal spark
 	_tell_timer += delta
 	if _tell_timer >= 3.8:
@@ -450,7 +537,8 @@ func _process(delta: float) -> void:
 		if is_starving:
 			hunger = maxf(0.0, hunger - 2.5 * delta)
 			var resolve_mitigation: float = 1.0 - (get_stat("resolve") / 160.0)
-			hp -= 2.2 * clampf(resolve_mitigation, 0.35, 1.0) * delta
+			var fire_mit: float = 0.65 if (civ != null and civ.has_tech("controlled_fire")) else 1.0
+			hp -= 2.2 * clampf(resolve_mitigation, 0.35, 1.0) * fire_mit * delta
 			queue_redraw()
 			if hp <= 0.0:
 				take_damage(999.0, null)
@@ -470,6 +558,11 @@ func _process(delta: float) -> void:
 		if _priest_fp_timer >= 6.0:
 			_priest_fp_timer = 0.0
 			civ.add_faith_points(0.6, "priest_prayer")
+	elif role == "shaman":
+		_heal_aura_timer += delta
+		if _heal_aura_timer >= 8.0:
+			_heal_aura_timer = 0.0
+			_perform_shaman_support_pulse()
 
 	match state:
 		State.MOVING, State.DELIVERING:
@@ -513,6 +606,8 @@ func _process(delta: float) -> void:
 				_sprite.position = Vector2.ZERO
 
 	# Manually positioned units hold formation indefinitely until released to Auto or given a new order.
+
+	_update_work_tool_visual()
 
 	_ai_timer += delta
 	if _ai_timer >= 0.12:
@@ -977,11 +1072,15 @@ func _perform_harvest_tick() -> void:
 	if civ != null:
 		if civ.has_unlock("metallurgy"):
 			harvest_power += 1
-		if cell_key == "food" and civ.has_unlock("agriculture"):
+		if cell_key == "food" and (civ.has_tech("foraging") or civ.has_unlock("agriculture")):
+			harvest_power += 1
+		elif (cell_key == "stone" or cell_key == "wood") and (civ.has_tech("stone_tools") or has_stone_tools_sample):
+			harvest_power += 1
+		if cell_key == "ore" and civ.has_tech("bronze_working"):
+			harvest_power += 1
+		if (cell_key == "stone" or cell_key == "ore") and (civ.has_tech("iron_smelting") or civ.has_unlock("alchemy")):
 			harvest_power += 1
 		elif cell_key == "mana" and civ.has_unlock("leyline_attunement"):
-			harvest_power += 1
-		elif (cell_key == "stone" or cell_key == "ore") and civ.has_unlock("alchemy"):
 			harvest_power += 1
 
 	var res: Dictionary = world_map.harvest_cell(target_cell, harvest_power)
@@ -993,6 +1092,17 @@ func _perform_harvest_tick() -> void:
 		gain_stat_xp("endurance", 0.25)
 		if civ != null:
 			civ.record_eureka_action("harvest_" + key, self)
+			if key == "food" and depleted:
+				civ.record_story_eureka("depleted_grove", self)
+			elif key == "ore" and depleted:
+				civ.record_story_eureka("dry_vein", self)
+			elif key == "stone" and world_map.get_elevation_tier(target_cell) > 0:
+				civ.record_story_eureka("rough_quarry", self)
+			elif key == "wood":
+				if depleted and Vector2(target_cell).distance_to(Vector2(civ.home_cell)) <= 6.0:
+					civ.record_story_eureka("clearing_ground", self)
+				if civ.citizens.size() >= civ.pop_cap:
+					civ.record_story_eureka("housing_crunch", self)
 
 	if yielded > 0:
 		if key == "food" and hunger < 40.0 and control_mode == ControlMode.AUTO:
@@ -1412,6 +1522,23 @@ func _draw() -> void:
 			var mp_w: float = clampf(personal_mana / max_personal_mana, 0.0, 1.0) * 10.0
 			draw_rect(Rect2(-5, -11, mp_w, 1), Color("c77dff"), true)
 
+	# Free-sample inventor gear: makeshift flickering torch (stone tools now render as animated work tools!)
+	if has_torch_sample:
+		var flick: float = 1.0 if int(Time.get_ticks_msec() / 160) % 2 == 0 else 0.0
+		draw_rect(Rect2(-6, -7, 1, 5), Color("523324"), true)
+		draw_rect(Rect2(-7, -9 - flick * 0.5, 3, 2), Color("f07c38"), true)
+		draw_rect(Rect2(-6, -9 - flick, 1, 1), Color("ffdf73"), true)
+
+	# Language speech-bubble emote above chatting idle citizens
+	if _chat_bubble_timer > 0.0:
+		var by: float = -21.0 + sin(_chat_bubble_timer * 4.0) * 0.8
+		draw_rect(Rect2(-5, by - 1, 10, 6), Color("141013"), true)
+		draw_rect(Rect2(-4, by, 8, 4), Color("f2efe9"), true)
+		draw_rect(Rect2(-1, by + 4, 2, 2), Color("f2efe9"), true)
+		draw_rect(Rect2(-3, by + 1, 1, 1), Color("284b63"), true)
+		draw_rect(Rect2(-1, by + 1, 1, 1), Color("284b63"), true)
+		draw_rect(Rect2(1, by + 1, 1, 1), Color("284b63"), true)
+
 	# Stun stars & soaked slow indicator
 	if stun_timer > 0.0:
 		var a1: float = _anim_phase * 1.4
@@ -1461,8 +1588,14 @@ func init_magic_profile(parent_a_innate: float = -1.0, parent_b_innate: float = 
 	if parent_b_innate >= 0.0:
 		p_b_stats["magic_aptitude"] = parent_b_innate
 
-	birth_stats = CitizenStats.roll_birth_stats(_magic_rng, p_a_stats, p_b_stats, arcanum_bonus, smog_penalty)
+	var inherit_w: float = civ.get_parental_inheritance_weight() if civ != null else 0.25
+	birth_stats = CitizenStats.roll_birth_stats(_magic_rng, p_a_stats, p_b_stats, arcanum_bonus, smog_penalty, inherit_w)
 	stats = birth_stats.duplicate(true)
+	if civ != null and not p_a_stats.is_empty():
+		for sk in CitizenStats.ALL_STAT_KEYS:
+			if float(birth_stats.get(sk, 0.0)) >= 80.0:
+				civ.record_story_eureka("strong_lineage", self)
+				break
 	innate_affinity = float(birth_stats.get("magic_aptitude", 20.0))
 	trained_affinity = 0.0
 	_sync_magic_capability()
@@ -1473,7 +1606,7 @@ func get_stat(stat_key: String) -> float:
 
 
 func get_cargo_speed_multiplier() -> float:
-	if carry_amount <= 0 or carry_type.is_empty():
+	if carry_amount <= 0 or carry_type.is_empty() or role == "wagon":
 		return 1.0
 	var base_pen: float = 0.0
 	match carry_type:
@@ -1487,17 +1620,32 @@ func get_cargo_speed_multiplier() -> float:
 			base_pen = 0.14
 		_:
 			return 1.0
-	# Strength mitigates cargo slowdown up to 45%
+	# Strength mitigates cargo slowdown up to 45%; Domestication (-20%) & The Wheel (-25%) soften further
 	var str_mit: float = clampf(get_stat("strength") / 100.0, 0.0, 1.0) * 0.45
-	return clampf(1.0 - base_pen * (1.0 - str_mit), 0.50, 1.0)
+	var tech_mit: float = 1.0
+	if civ != null:
+		if civ.has_tech("domestication"):
+			tech_mit *= 0.80
+		if civ.has_tech("the_wheel"):
+			tech_mit *= 0.75
+	return clampf(1.0 - base_pen * (1.0 - str_mit) * tech_mit, 0.50, 1.0)
 
 
 func get_terrain_speed_multiplier() -> float:
 	if world_map == null:
 		return 1.0
 	var cell: Vector2i = world_map.world_to_cell(global_position)
+	# Paved Roads remove rough-terrain slowdowns and grant +25% speed
+	var b_at: Variant = world_map.get_building_at(cell) if world_map.has_method("get_building_at") else null
+	if is_instance_valid(b_at) and bool(b_at.get("is_constructed")) and str(b_at.get("building_id")) == "paved_road":
+		return 1.25
 	if not world_map.is_rough_terrain(cell):
 		return 1.0
+	if civ != null and world_map.get_terrain(cell) == WorldMap.TerrainType.MUD:
+		if civ.has_tech("controlled_fire"):
+			civ.record_story_eureka("mud_and_heat", self)
+		if carry_amount > 0 and (carry_type == "ore" or carry_type == "stone"):
+			civ.record_story_eureka("bogged_down", self)
 	var is_heavy: bool = (role == "stone_golem" or role == "catapult" or role == "cannon" or role == "tank" or role == "mech")
 	if is_heavy or carry_amount > 0:
 		return 0.70
@@ -1539,10 +1687,48 @@ func _trigger_oil_cargo_explosion() -> void:
 
 
 func gain_stat_xp(stat_key: String, amount: float) -> float:
-	var gained: float = CitizenStats.gain_stat_xp(stats, birth_stats, stat_key, amount)
+	var eff_amt: float = amount
+	var cap_mult: float = CitizenStats.XP_CAP_MULTIPLIER
+	if civ != null:
+		cap_mult = civ.get_stat_xp_cap_mult(stat_key)
+		if stat_key == "resolve" and civ.has_tech("burial_rites"):
+			eff_amt *= 1.30
+		if (stat_key == "charisma" or stat_key == "resolve") and civ.has_tech("code_of_laws"):
+			eff_amt *= 1.25
+	var gained: float = CitizenStats.gain_stat_xp(stats, birth_stats, stat_key, eff_amt, cap_mult)
 	if gained > 0.0 and (stat_key == "magic_aptitude" or stat_key == "mana"):
 		_sync_magic_capability()
 	return gained
+
+
+func _perform_shaman_support_pulse() -> void:
+	if civ == null:
+		return
+	# Spirit Chant: inspire up to 3 nearby allies (+25% move speed, +30% melee damage)
+	var buffed: int = 0
+	var best_heal_target: Citizen = null
+	var best_need: float = 0.0
+	for u_var in civ.citizens:
+		if not is_instance_valid(u_var) or u_var == self:
+			continue
+		var u: Citizen = u_var
+		var d: float = u.global_position.distance_to(global_position)
+		if d <= 84.0 and buffed < 3:
+			u.inspired_timer = maxf(u.inspired_timer, 7.0)
+			buffed += 1
+		if d <= 72.0:
+			var need: float = (u.max_hp - u.hp) + (100.0 - u.stamina) * 0.35
+			if need > best_need:
+				best_need = need
+				best_heal_target = u
+	if buffed > 0 and projectile_pool != null:
+		projectile_pool.spawn_burst(global_position + Vector2(0, -6), 16.0, Color("4fd1b5"))
+	# Herbal Poultice: spot heal +10 HP & +25 stamina to most wounded/tired ally
+	if best_heal_target != null and best_need > 4.0:
+		best_heal_target.heal(10.0)
+		best_heal_target.stamina = minf(100.0, best_heal_target.stamina + 25.0)
+		if projectile_pool != null:
+			projectile_pool.spawn_burst(best_heal_target.global_position + Vector2(0, -6), 10.0, Color("a3c95b"))
 
 
 func get_spell_slot_cap() -> int:
@@ -1762,13 +1948,75 @@ func pass_spell_to(novice: Citizen) -> Dictionary:
 func _try_pass_spell_to_nearby_novice() -> void:
 	if civ == null:
 		return
+	var pass_r: float = civ.get_spell_passdown_range()
 	for other_var in civ.citizens:
 		if is_instance_valid(other_var) and other_var != self:
 			var other: Citizen = other_var
 			if other.is_magic_capable() and other.known_spells.size() < other.get_spell_slot_cap():
-				if other.global_position.distance_to(global_position) <= 44.0:
-					pass_spell_to(other)
+				if other.global_position.distance_to(global_position) <= pass_r:
+					var passed: Dictionary = pass_spell_to(other)
+					if not passed.is_empty():
+						civ.record_story_eureka("passing_the_torch", self)
 					return
+
+
+func _get_work_tool_tier() -> String:
+	if civ == null:
+		return "stone" if has_stone_tools_sample else ""
+	if civ.has_tech("iron_smelting"):
+		return "iron"
+	if civ.has_tech("bronze_working"):
+		return "bronze"
+	if civ.has_tech("stone_tools") or has_stone_tools_sample:
+		return "stone"
+	return ""
+
+
+func _get_active_work_tool_type() -> String:
+	if state == State.BUILDING:
+		return "hammer"
+	if state == State.HARVESTING:
+		match assigned_resource_key:
+			"wood":
+				return "axe"
+			"stone", "ore", "oil":
+				return "pickaxe"
+			"food":
+				return "hoe"
+	if state == State.CHANNELING and is_instance_valid(target_building):
+		var bid: String = str(target_building.get("building_id"))
+		if bid == "farm" or bid == "pasture":
+			return "hoe"
+		if bid == "lumber_camp":
+			return "axe"
+	return ""
+
+
+func _update_work_tool_visual() -> void:
+	if _tool_pivot == null or _tool_sprite == null:
+		return
+	var tool_type: String = _get_active_work_tool_type()
+	var tier: String = _get_work_tool_tier() if not tool_type.is_empty() else ""
+	if tool_type.is_empty() or tier.is_empty():
+		_tool_sprite.visible = false
+		return
+
+	var key: String = "%s_%s" % [tool_type, tier]
+	if _active_tool_key != key:
+		_active_tool_key = key
+		_tool_sprite.texture = PixelAtlasFactory.get_work_tool_texture(tool_type, tier)
+
+	_tool_sprite.visible = true
+	var facing_left: bool = (_sprite != null and _sprite.flip_h)
+	var sign_x: float = -1.0 if facing_left else 1.0
+	_tool_pivot.position = Vector2(sign_x * 4.5, -5.5)
+	_tool_sprite.flip_h = facing_left
+
+	# Animated swing arc synced to work cycle (_anim_phase)
+	var swing_t: float = sin(_anim_phase * 1.15)
+	var base_ang: float = -0.35 if tool_type == "hoe" else -0.55
+	var amp: float = 0.72 if (tool_type == "axe" or tool_type == "pickaxe") else 0.58
+	_tool_pivot.rotation = sign_x * (base_ang + swing_t * amp)
 
 
 func _maybe_drop_grimoire_on_death(force_drop: bool = false) -> bool:

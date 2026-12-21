@@ -41,8 +41,11 @@ static func roll_birth_stats(
 	parent_a: Dictionary = {},
 	parent_b: Dictionary = {},
 	arcanum_bonus: float = 0.0,
-	smog_penalty: float = 0.0
+	smog_penalty: float = 0.0,
+	inheritance_weight: float = 0.25
 ) -> Dictionary:
+	var inherit_w: float = clampf(inheritance_weight, 0.0, 0.65)
+	var base_w: float = 1.0 - inherit_w
 	var birth: Dictionary = {}
 	for key in ALL_STAT_KEYS:
 		var base_roll: float
@@ -60,9 +63,9 @@ static func roll_birth_stats(
 		var has_b: bool = parent_b.has(key)
 		if has_a and has_b:
 			var p_avg: float = (float(parent_a[key]) + float(parent_b[key])) * 0.5
-			val = p_avg * 0.25 + base_roll * 0.75
+			val = p_avg * inherit_w + base_roll * base_w
 		elif has_a:
-			val = float(parent_a[key]) * 0.25 + base_roll * 0.75
+			val = float(parent_a[key]) * inherit_w + base_roll * base_w
 
 		if key == "magic_aptitude":
 			if rng.randf() < ArcaneSpellGenerator.PRODIGY_CHANCE:
@@ -73,12 +76,12 @@ static func roll_birth_stats(
 	return birth
 
 
-static func gain_stat_xp(live_stats: Dictionary, birth_stats: Dictionary, stat_key: String, amount: float) -> float:
+static func gain_stat_xp(live_stats: Dictionary, birth_stats: Dictionary, stat_key: String, amount: float, xp_cap_mult: float = XP_CAP_MULTIPLIER) -> float:
 	if amount <= 0.0 or not live_stats.has(stat_key):
 		return 0.0
 	var cur: float = float(live_stats[stat_key])
 	var birth_v: float = float(birth_stats.get(stat_key, cur))
-	var cap_v: float = minf(100.0, birth_v * XP_CAP_MULTIPLIER)
+	var cap_v: float = minf(100.0, birth_v * maxf(1.0, xp_cap_mult))
 	if cur >= cap_v:
 		return 0.0
 	var next_v: float = minf(cap_v, cur + amount)

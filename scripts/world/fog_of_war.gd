@@ -93,7 +93,14 @@ func refresh_vision() -> void:
 			if is_instance_valid(c_var) and c_var is Node2D:
 				var c: Node2D = c_var
 				var cell: Vector2i = world_map.world_to_cell(c.global_position)
-				var base_r: float = 10.5 if str(c.get("role")) == "scout" else 7.0
+				var r_role: String = str(c.get("role"))
+				var base_r: float = 7.0
+				if r_role == "scout":
+					base_r = 10.5 * (1.30 if player_civ.has_tech("cartography") else 1.0)
+				elif r_role == "torchbearer":
+					base_r = 9.5
+				elif r_role == "dog":
+					base_r = 8.5
 				if world_map.is_high_ground(cell):
 					base_r *= 1.30
 				_reveal_circle(cell, roundi(base_r))
@@ -128,12 +135,18 @@ func refresh_vision() -> void:
 				if vis and not full_vision and is_stealth_u:
 					vis = _has_player_unit_near(u.global_position, FOREST_REVEAL_DIST_PX)
 				u.visible = vis
+				if vis and not player_civ.had_first_contact:
+					player_civ.had_first_contact = true
+					player_civ.record_story_eureka("first_contact", null)
 		for b_var in other.buildings:
 			if is_instance_valid(b_var) and b_var is Node2D:
 				var b: Node2D = b_var
 				var b_cell: Vector2i = world_map.world_to_cell(b.global_position)
 				var st: int = get_visibility(b_cell)
 				b.visible = (st != VisState.UNEXPLORED)
+				if b.visible and not player_civ.had_first_contact:
+					player_civ.had_first_contact = true
+					player_civ.record_story_eureka("first_contact", null)
 
 	for r_var in ancient_ruins:
 		if is_instance_valid(r_var) and r_var is Node2D:
@@ -169,9 +182,12 @@ func _reveal_circle(center: Vector2i, radius: int) -> void:
 
 func _has_player_unit_near(world_pos: Vector2, max_dist: float) -> bool:
 	var max_d2: float = max_dist * max_dist
+	var anti_stealth_d2: float = (max_dist * 2.0) * (max_dist * 2.0)
 	for c_var in player_civ.citizens:
 		if is_instance_valid(c_var) and c_var is Node2D:
-			if (c_var as Node2D).global_position.distance_squared_to(world_pos) <= max_d2:
+			var r_role: String = str(c_var.get("role"))
+			var thresh2: float = anti_stealth_d2 if (r_role == "torchbearer" or r_role == "dog") else max_d2
+			if (c_var as Node2D).global_position.distance_squared_to(world_pos) <= thresh2:
 				return true
 	return false
 

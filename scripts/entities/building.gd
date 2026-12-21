@@ -71,6 +71,7 @@ var _scan_timer: float = 0.0
 var _train_timer: float = 0.0
 var _sanctuary_timer: float = 0.0
 var _hit_flash_timer: float = 0.0
+var _ambient_fx_timer: float = 0.0
 var _cached_target: Node2D = null
 var _exp_rng := RandomNumberGenerator.new()
 
@@ -148,6 +149,11 @@ func setup(
 
 	var base_tex: Texture2D = textures["base"]
 	var mask_tex: Texture2D = textures["mask"]
+	var variants: Variant = textures.get("variants", null)
+	if variants is Array and not variants.is_empty():
+		var pick: Dictionary = variants[randi() % variants.size()]
+		base_tex = pick.get("base", base_tex)
+		mask_tex = pick.get("mask", mask_tex)
 	_sprite.texture = base_tex
 	_sprite.position = Vector2.ZERO
 	if base_tex != null:
@@ -165,6 +171,11 @@ func setup(
 	mat.set_shader_parameter("mask_tex", mask_tex)
 	mat.set_shader_parameter("has_mask", mask_tex != null)
 	mat.set_shader_parameter("team_color", civ.banner_color)
+	if walkable:
+		z_index = -5
+		mat.set_shader_parameter("shading_strength", 0.0)
+	else:
+		z_index = 0
 	_sprite.material = mat
 
 	world_map.register_building(self, origin_cell, footprint, walkable)
@@ -206,6 +217,22 @@ func _process(delta: float) -> void:
 
 	if not is_constructed or civ == null:
 		return
+
+	# Ambient visual progression FX: flickering Town Hall campfire (Fire) & Forge chimney glow (Iron Smelting)
+	if building_id == "town_hall" and (civ.has_tech("controlled_fire") or civ.discovered_ideas.has("controlled_fire")):
+		_ambient_fx_timer += delta
+		if _ambient_fx_timer >= 0.22:
+			_ambient_fx_timer = 0.0
+			queue_redraw()
+			if projectile_pool != null and _exp_rng.randf() < 0.14:
+				projectile_pool.spawn_rising_motes(global_position + Vector2(-13.0, 12.0), 4.0, Color("f07c38"), "spark", 1)
+	elif building_id == "forge" and civ.has_tech("iron_smelting"):
+		_ambient_fx_timer += delta
+		if _ambient_fx_timer >= 0.28:
+			_ambient_fx_timer = 0.0
+			queue_redraw()
+			if projectile_pool != null and _exp_rng.randf() < 0.25:
+				projectile_pool.spawn_rising_motes(global_position + Vector2(3.0, -9.0), 3.0, Color("f07c38"), "spark", 2)
 
 	# Gradual era visual evolution (upgrades one step at a time per building)
 	if visual_era_index < _target_era_index:
@@ -283,9 +310,10 @@ func _process(delta: float) -> void:
 						if u_hp < u_max and u.has_method("heal"):
 							u.call("heal", aura_heal)
 
-	# Watchtower ranged defense (with Engineering range & Alchemy explosive bolts)
+	# Watchtower ranged defense (with Siegecraft / Engineering range & Alchemy explosive bolts)
 	if _attack_range > 0.0 and _attack_damage > 0.0 and projectile_pool != null:
-		var eff_range: float = _attack_range * (1.25 if civ.has_unlock("engineering") else 1.0)
+		var range_mult: float = 1.25 if (civ.has_tech("siegecraft") or civ.has_unlock("engineering")) else 1.0
+		var eff_range: float = _attack_range * range_mult
 		_attack_timer = maxf(0.0, _attack_timer - delta)
 		_scan_timer += delta
 		if not _is_valid_enemy(_cached_target):
@@ -315,11 +343,14 @@ func _process(delta: float) -> void:
 func perform_channel_tick_for(worker: Node2D) -> int:
 	if not is_constructed or civ == null or not is_instance_valid(worker):
 		return 0
-	if building_id == "farm":
+	if building_id == "farm" or building_id == "pasture":
+		var xp_m: float = 1.20 if (building_id == "farm" and civ.has_tech("iron_plow")) else 1.0
 		if worker.has_method("gain_stat_xp"):
-			worker.call("gain_stat_xp", "strength", 0.4)
-			worker.call("gain_stat_xp", "endurance", 0.5)
+			worker.call("gain_stat_xp", "strength", 0.4 * xp_m)
+			worker.call("gain_stat_xp", "endurance", 0.5 * xp_m)
 		civ.record_eureka_action("farm_work", worker)
+		if building_id == "pasture" and civ.count_buildings("pasture", false) >= 2:
+			civ.record_story_eureka("generational_herd", worker)
 		return 1
 	if building_id == "lumber_camp":
 		var str_bonus: int = 1 if (worker.has_method("get_stat") and float(worker.call("get_stat", "strength")) >= 65.0) else 0
@@ -327,6 +358,8 @@ func perform_channel_tick_for(worker: Node2D) -> int:
 			worker.call("gain_stat_xp", "strength", 0.5)
 			worker.call("gain_stat_xp", "endurance", 0.4)
 		var wood_amt: int = 3 + str_bonus + (1 if civ.has_unlock("woodworking") else 0)
+		if civ.has_tech("waterwheel") and _is_near_shallow_water():
+			wood_amt = maxi(wood_amt + 1, roundi(float(wood_amt) * 1.30))
 		civ.deposit_resource("wood", wood_amt)
 		return wood_amt
 	if building_id == "school":
@@ -454,6 +487,28 @@ func sync_wizard_with_library(wizard: Node2D) -> int:
 	return archived_now
 
 
+func _is_near_shallow_water(radius: int = 3) -> bool:
+	if world_map == null:
+		return false
+	for dy in range(-radius, footprint.y + radius):
+		for dx in range(-radius, footprint.x + radius):
+			var c := origin_cell + Vector2i(dx, dy)
+			if world_map.is_in_bounds(c) and world_map.get_terrain(c) == WorldMap.TerrainType.SHALLOW_WATER:
+				return true
+	return false
+
+
+func _is_on_fertile_soil() -> bool:
+	if world_map == null:
+		return false
+	for dy in range(footprint.y):
+		for dx in range(footprint.x):
+			var c := origin_cell + Vector2i(dx, dy)
+			if world_map.is_in_bounds(c) and world_map.get_terrain(c) == WorldMap.TerrainType.FERTILE_SOIL:
+				return true
+	return false
+
+
 func get_farm_food_per_sec() -> float:
 	if not is_constructed or _farm_base_rate <= 0.0 or civ == null:
 		return 0.0
@@ -469,9 +524,83 @@ func get_farm_food_per_sec() -> float:
 	var str_v: float = float(best_worker.call("get_stat", "strength")) if best_worker.has_method("get_stat") else 50.0
 	var end_v: float = float(best_worker.call("get_stat", "endurance")) if best_worker.has_method("get_stat") else 50.0
 	var stat_mult: float = 0.80 + (str_v + end_v) / 250.0
-	var agri_mult: float = 1.25 if civ.has_unlock("agriculture") else 1.0
+	var tech_mult: float = 1.25 if civ.has_unlock("agriculture") else 1.0
+	if building_id == "pasture":
+		if civ.has_tech("selective_breeding"):
+			tech_mult *= 1.35
+	elif building_id == "farm":
+		var on_fertile: bool = _is_on_fertile_soil()
+		var near_water: bool = _is_near_shallow_water(2)
+		if on_fertile or civ.has_tech("iron_plow"):
+			tech_mult *= 1.20
+		if civ.has_tech("irrigation"):
+			tech_mult *= 1.35
+			if near_water or on_fertile:
+				tech_mult *= 1.15
+		if civ.has_tech("waterwheel") and _is_near_shallow_water(3):
+			tech_mult *= 1.30
 	var prod_mult: float = float(civ.alignment_state.get("production_mult", 1.0))
-	return _farm_base_rate * stat_mult * agri_mult * prod_mult
+	return _farm_base_rate * stat_mult * tech_mult * prod_mult
+
+
+func get_upgrade_target_id() -> String:
+	var def: Dictionary = BuildingCatalog.get_def(building_id)
+	return str(def.get("upgrade_to", ""))
+
+
+func get_upgrade_gold_cost() -> int:
+	var def: Dictionary = BuildingCatalog.get_def(building_id)
+	var ucost: Dictionary = def.get("upgrade_cost", {})
+	var base_g: int = int(ucost.get("gold", 0))
+	if base_g <= 0:
+		return 0
+	var mult: float = civ.get_building_upgrade_cost_mult() if civ != null else 1.0
+	return maxi(5, roundi(float(base_g) * mult))
+
+
+func can_upgrade_in_place() -> bool:
+	if not is_constructed or civ == null:
+		return false
+	var target_id: String = get_upgrade_target_id()
+	if target_id.is_empty():
+		return false
+	var def: Dictionary = BuildingCatalog.get_def(building_id)
+	var req_tech: String = str(def.get("upgrade_requires_tech", ""))
+	if not req_tech.is_empty() and not civ.has_tech(req_tech):
+		return false
+	var g_cost: int = get_upgrade_gold_cost()
+	return civ.can_afford({ "gold": g_cost })
+
+
+func upgrade_in_place(new_textures: Dictionary) -> bool:
+	if not can_upgrade_in_place():
+		return false
+	var target_id: String = get_upgrade_target_id()
+	var g_cost: int = get_upgrade_gold_cost()
+	if not civ.spend_cost({ "gold": g_cost }):
+		return false
+	var tdef: Dictionary = BuildingCatalog.get_def(target_id)
+	building_id = target_id
+	display_name = str(tdef.get("name", target_id.capitalize()))
+	var old_max: float = max_hp
+	base_max_hp = float(tdef.get("max_hp", base_max_hp))
+	max_hp = base_max_hp * civ.get_building_hp_multiplier(building_id)
+	hp = minf(max_hp, hp + maxf(0.0, max_hp - old_max))
+	_train_interval = float(tdef.get("train_interval", _train_interval))
+	var base_tex: Texture2D = new_textures.get("base", null)
+	var mask_tex: Texture2D = new_textures.get("mask", null)
+	if _sprite != null and base_tex != null:
+		_sprite.texture = base_tex
+		var mat := _sprite.material as ShaderMaterial
+		if mat != null:
+			mat.set_shader_parameter("mask_tex", mask_tex)
+			mat.set_shader_parameter("has_mask", mask_tex != null)
+	if projectile_pool != null:
+		projectile_pool.spawn_burst(global_position, 18.0, Color("ffdf73"))
+	civ.recalculate_pop_cap()
+	civ.recalculate_storage_cap()
+	queue_redraw()
+	return true
 
 
 func perform_channel_tick() -> int:
@@ -505,6 +634,16 @@ func add_build_work(work: float) -> bool:
 			if _holy_tier > 0:
 				civ.apply_fp_event("holy_building_built")
 				civ.recalculate_alignment()
+			# Story Eureka checks on structure completion
+			if (building_id == "lumber_camp" or building_id == "farm" or building_id == "forge") and _is_near_shallow_water(3):
+				civ.record_story_eureka("riverside_craft", null)
+			if building_id == "farm" and not _is_on_fertile_soil():
+				civ.record_story_eureka("hard_earth", null)
+			var pillars_present: int = (1 if civ.count_buildings("school", false) > 0 else 0) \
+				+ (1 if civ.count_buildings("magic_school", false) > 0 or civ.count_buildings("arcane_obelisk", false) > 0 else 0) \
+				+ (1 if civ.get_holy_tier() > 0 else 0)
+			if pillars_present >= 2:
+				civ.record_story_eureka("shared_roof", null)
 		construction_completed.emit(self)
 	queue_redraw()
 	return is_constructed
@@ -524,8 +663,12 @@ func take_damage(amount: float, _attacker: Node2D) -> void:
 	_hit_flash_timer = 0.10
 	if civ != null:
 		civ.notify_under_attack(global_position)
+		if building_id == "town_hall" and civ.count_buildings("palisade", false) == 0 and civ.count_buildings("stone_wall", false) == 0:
+			civ.record_story_eureka("unwalled_raid", null)
 	queue_redraw()
 	if hp <= 0.0:
+		if civ != null and (building_id == "palisade" or building_id == "house" or building_id == "lumber_camp" or building_id == "training_grounds"):
+			civ.record_story_eureka("broken_timber", null)
 		_destroy_building()
 
 
@@ -556,8 +699,18 @@ static func get_unit_supply_requirement(role_id: String) -> Dictionary:
 	match role_id:
 		"slingshotter", "spearman":
 			return { "gold": 15, "key": "stone", "amount": 5 }
-		"clubman", "wood_shield", "hunter":
+		"clubman", "wood_shield", "hunter", "torchbearer":
 			return { "gold": 15, "key": "wood", "amount": 5 }
+		"shaman":
+			return { "gold": 20, "key": "wood", "amount": 4 }
+		"dog":
+			return { "gold": 18, "key": "wood", "amount": 3 }
+		"horseman":
+			return { "gold": 28, "key": "wood", "amount": 6 }
+		"chariot":
+			return { "gold": 38, "key": "wood", "amount": 8 }
+		"wagon":
+			return { "gold": 30, "key": "wood", "amount": 8 }
 		"archer":
 			return { "gold": 20, "key": "wood", "amount": 5 }
 		"crossbowman":
@@ -619,7 +772,7 @@ func set_shed_min_request(res_key: String, delta: int) -> bool:
 func get_request_priority() -> int:
 	if not is_constructed:
 		return 0
-	if building_id == "barracks" or building_id == "mech_bay":
+	if building_id == "training_grounds" or building_id == "barracks" or building_id == "mech_bay":
 		return 2
 	if building_id == "shed_house":
 		return 1
@@ -629,7 +782,7 @@ func get_request_priority() -> int:
 func get_requested_amount(res_key: String) -> int:
 	if not is_constructed or not local_inventory.has(res_key):
 		return 0
-	if building_id == "barracks" or building_id == "mech_bay":
+	if building_id == "training_grounds" or building_id == "barracks" or building_id == "mech_bay":
 		var needed: int = 0
 		for item in pending_train_queue:
 			if str(item.get("res_key", "")) == res_key:
@@ -657,9 +810,11 @@ func deliver_local_resource(res_key: String, amount: int) -> int:
 	if civ != null:
 		if building_id == "shed_house":
 			civ.sync_shed_stockpiles()
+			if get_total_local_stock() >= SHED_MAX_STORAGE:
+				civ.record_story_eureka("full_coffers", null)
 		else:
 			civ.stockpiles_changed.emit(civ)
-	if building_id == "barracks" or building_id == "mech_bay":
+	if building_id == "training_grounds" or building_id == "barracks" or building_id == "mech_bay":
 		try_process_train_queue()
 	queue_redraw()
 	return accepted
@@ -714,7 +869,7 @@ func try_process_train_queue() -> bool:
 		var ramt: int = int(item["res_amt"])
 		if int(local_inventory.get(rk, 0)) < ramt:
 			break
-		if r_id == "tank" or r_id == "mech":
+		if r_id == "tank" or r_id == "mech" or r_id == "dog":
 			if civ.citizens.size() >= civ.pop_cap or not civ.spawn_citizen_callable.is_valid():
 				break
 			local_inventory[rk] = int(local_inventory[rk]) - ramt
@@ -725,10 +880,21 @@ func try_process_train_queue() -> bool:
 			if not civ.promote_citizen_callable.is_valid():
 				break
 			var cand: Node2D = null
-			for c_var in civ.citizens:
-				if is_instance_valid(c_var) and str(c_var.get("role")) == "worker":
-					cand = c_var
-					break
+			if r_id == "shaman":
+				var best_score: float = 44.9
+				for c_var in civ.citizens:
+					if is_instance_valid(c_var) and str(c_var.get("role")) == "worker":
+						var mag_v: float = float(c_var.call("get_stat", "magic_aptitude")) if c_var.has_method("get_stat") else 0.0
+						var fth_v: float = float(c_var.call("get_stat", "faith")) if c_var.has_method("get_stat") else 0.0
+						var sc: float = maxf(mag_v, fth_v)
+						if sc > best_score:
+							best_score = sc
+							cand = c_var
+			else:
+				for c_var in civ.citizens:
+					if is_instance_valid(c_var) and str(c_var.get("role")) == "worker":
+						cand = c_var
+						break
 			if cand == null:
 				break
 			local_inventory[rk] = int(local_inventory[rk]) - ramt
@@ -786,8 +952,8 @@ func _draw() -> void:
 		draw_circle(Vector2.ZERO, half_w - 3.0, Color(0.05, 0.05, 0.10, 0.38))
 		draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
 
-	# Gradual Era Architectural Accent (Bronze trim -> Medieval stonework -> Industrial iron -> Modern steel -> Futuristic teal glow)
-	if is_constructed and visual_era_index > 0:
+	# Gradual Era Architectural Accent (skip on flat walkable ground plots like farms/pastures/roads)
+	if is_constructed and visual_era_index > 0 and not walkable:
 		var e_id: String = EraCatalog.ERA_ORDER[clampi(visual_era_index, 0, EraCatalog.ERA_ORDER.size() - 1)]
 		var e_def: Dictionary = EraCatalog.get_era_def(e_id)
 		var trim_col: Color = e_def.get("tint_color", Color("d49b4b"))
@@ -800,8 +966,47 @@ func _draw() -> void:
 		var glow_col: Color = Color("e68cf7") if building_id == "arcane_obelisk" else Color("ffdf73")
 		draw_arc(Vector2.ZERO, half_w + 4.0, 0.0, TAU, 16, Color(glow_col.r, glow_col.g, glow_col.b, 0.45), 1.0)
 
-	# Subtle faction territory corner brackets around Town Hall
+	# Subtle faction territory corner brackets + settlement visual progression around Town Hall
 	if building_id == "town_hall" and civ != null:
+		# 1. Fire (free sample on discovery OR researched): warm flickering campfire outside Town Hall
+		if civ.has_tech("controlled_fire") or civ.discovered_ideas.has("controlled_fire"):
+			var cf := Vector2(-13.0, 13.0)
+			var flick: float = 1.0 if int(Time.get_ticks_msec() / 180) % 2 == 0 else 0.0
+			draw_circle(cf, 6.5 + flick * 1.2, Color(1.0, 0.55, 0.18, 0.22))
+			draw_rect(Rect2(cf.x - 3.0, cf.y, 6.0, 2.0), Color("523324"), true)
+			draw_rect(Rect2(cf.x - 2.0, cf.y - 2.0 - flick * 0.5, 4.0, 3.0), Color("f07c38"), true)
+			draw_rect(Rect2(cf.x - 1.0, cf.y - 3.0 - flick, 2.0, 2.0), Color("ffdf73"), true)
+
+		# 2. Pottery: decorative terracotta clay jars & supply crates nestled by Town Hall
+		if civ.has_tech("pottery"):
+			draw_rect(Rect2(11.0, 10.0, 4.0, 4.0), Color("141013"), true)
+			draw_rect(Rect2(12.0, 11.0, 2.0, 2.0), Color("c46d3b"), true)
+			draw_rect(Rect2(15.0, 11.0, 3.0, 3.0), Color("141013"), true)
+			draw_rect(Rect2(16.0, 12.0, 1.0, 1.0), Color("d49b4b"), true)
+			draw_rect(Rect2(8.0, 12.0, 3.0, 3.0), Color("523324"), true)
+			draw_rect(Rect2(9.0, 13.0, 1.0, 1.0), Color("8a5a3b"), true)
+
+		# 3. The Wheel: parked wooden handcart beside Town Hall
+		if civ.has_tech("the_wheel"):
+			draw_rect(Rect2(-19.0, 6.0, 6.0, 4.0), Color("8a5a3b"), true)
+			draw_rect(Rect2(-18.0, 9.0, 2.0, 2.0), Color("141013"), true)
+			draw_rect(Rect2(-15.0, 9.0, 2.0, 2.0), Color("141013"), true)
+
+		# 4. Writing: small wooden notice board / scroll stand beside Town Hall
+		if civ.has_tech("writing"):
+			draw_rect(Rect2(15.0, 2.0, 5.0, 5.0), Color("523324"), true)
+			draw_rect(Rect2(16.0, 3.0, 3.0, 3.0), Color("f2efe9"), true)
+			draw_rect(Rect2(17.0, 7.0, 1.0, 3.0), Color("523324"), true)
+
+		# 5. Burial Rites: small permanent stone cairns & memorial flowers on fallen citizen tiles
+		if civ.has_tech("burial_rites") and not civ.recent_fallen.is_empty():
+			for f_item in civ.recent_fallen:
+				var f_pos: Vector2 = to_local(f_item.get("pos", global_position))
+				draw_rect(Rect2(f_pos.x - 2.0, f_pos.y - 1.0, 5.0, 3.0), Color("576069"), true)
+				draw_rect(Rect2(f_pos.x - 1.0, f_pos.y - 3.0, 3.0, 2.0), Color("8b939c"), true)
+				draw_rect(Rect2(f_pos.x, f_pos.y - 4.0, 1.0, 1.0), Color("c2c7cc"), true)
+				draw_rect(Rect2(f_pos.x + 2.0, f_pos.y, 1.0, 1.0), Color("ffdf73"), true)
+
 		var terr_r: float = 11.0 * float(WorldMap.TILE_SIZE)
 		var tc: Color = Color(civ.banner_color.r, civ.banner_color.g, civ.banner_color.b, 0.42)
 		var arm: float = 14.0
@@ -813,6 +1018,16 @@ func _draw() -> void:
 		draw_line(Vector2(-terr_r, terr_r), Vector2(-terr_r, terr_r - arm), tc, 2.0)
 		draw_line(Vector2(terr_r, terr_r), Vector2(terr_r - arm, terr_r), tc, 2.0)
 		draw_line(Vector2(terr_r, terr_r), Vector2(terr_r, terr_r - arm), tc, 2.0)
+
+	# Visual progression on Forge (Iron Smelting orange chimney glow) & Farm (Irrigation shimmer)
+	if is_constructed and civ != null:
+		if building_id == "forge" and civ.has_tech("iron_smelting"):
+			var gf: float = 1.0 if int(Time.get_ticks_msec() / 200) % 2 == 0 else 0.0
+			draw_circle(Vector2(3.0, -7.0), 5.0 + gf * 1.5, Color(1.0, 0.48, 0.12, 0.34))
+			draw_rect(Rect2(2.0, -9.0 - gf * 0.5, 2.0, 2.0), Color("ffdf73"), true)
+		elif building_id == "farm" and civ.has_tech("irrigation"):
+			draw_line(Vector2(-half_w + 3.0, -half_h + 2.0), Vector2(half_w - 3.0, -half_h + 2.0), Color(0.42, 0.72, 0.79, 0.55), 1.0)
+			draw_line(Vector2(-half_w + 3.0, half_h - 2.0), Vector2(half_w - 3.0, half_h - 2.0), Color(0.42, 0.72, 0.79, 0.55), 1.0)
 
 	if not is_constructed:
 		draw_rect(Rect2(-half_w, -half_h, half_w * 2.0, half_h * 2.0), Color("ffdf73"), false, 1.0)

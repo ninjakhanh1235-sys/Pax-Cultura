@@ -10,43 +10,61 @@ signal bubble_selected(tech_id: String)
 signal research_requested(tech_id: String)
 
 const CORE_RADIUS: float = 38.0
-const RING_RADII: Array[float] = [115.0, 215.0, 315.0, 415.0, 515.0, 615.0]
+const RING_RADII: Array[float] = [118.0, 220.0, 322.0, 424.0, 526.0, 628.0, 730.0]
 const HIT_RADIUS: float = 40.0
-const MIN_ZOOM: float = 0.45
+const MIN_ZOOM: float = 0.40
 const MAX_ZOOM: float = 1.80
 const POP_DURATION: float = 0.35
 
 const _TECH_LAYOUT: Dictionary = {
-	# Ring 1 (Stone — Foundation)
-	"foraging": { "ring": 0, "deg": -135.0 },
-	"woodcraft": { "ring": 0, "deg": -45.0 },
-	"stoneworking": { "ring": 0, "deg": 45.0 },
-	"hunting": { "ring": 0, "deg": 135.0 },
-	# Ring 2 (Bronze)
-	"writing": { "ring": 1, "deg": -68.0 },
-	"the_wheel": { "ring": 1, "deg": -22.0 },
-	"bronze_working": { "ring": 1, "deg": 22.0 },
-	"masonry": { "ring": 1, "deg": 68.0 },
-	# Ring 3 (Medieval)
-	"feudalism": { "ring": 2, "deg": -6.0 },
-	"iron_smelting": { "ring": 2, "deg": 28.0 },
-	"engineering": { "ring": 2, "deg": 64.0 },
-	"fortification": { "ring": 2, "deg": 100.0 },
-	# Ring 4 (Industrial)
-	"railways": { "ring": 3, "deg": -20.0 },
-	"gunpowder": { "ring": 3, "deg": 14.0 },
-	"steam_power": { "ring": 3, "deg": 48.0 },
-	"mass_production": { "ring": 3, "deg": 82.0 },
-	# Ring 5 (Modern)
-	"radio": { "ring": 4, "deg": -38.0 },
-	"electricity": { "ring": 4, "deg": 28.0 },
-	"combustion": { "ring": 4, "deg": 66.0 },
-	"medicine": { "ring": 4, "deg": 132.0 },
-	# Ring 6 (Futuristic)
-	"orbital_networks": { "ring": 5, "deg": -14.0 },
-	"plasma_weapons": { "ring": 5, "deg": 14.0 },
-	"fusion": { "ring": 5, "deg": 44.0 },
-	"robotics": { "ring": 5, "deg": 78.0 },
+	# Ring 0 (Stone Age — 7 Techs + 2 Ideas)
+	"foraging": { "ring": 0, "deg": -155.0 },
+	"domestication": { "ring": 0, "deg": -115.0 },
+	"hunting": { "ring": 0, "deg": -75.0 },
+	"controlled_fire": { "ring": 0, "deg": -35.0 },
+	"pottery": { "ring": 0, "deg": 5.0 },
+	"stone_tools": { "ring": 0, "deg": 45.0 },
+	"woodcraft": { "ring": 0, "deg": 85.0 },
+	"language": { "ring": 0, "deg": 130.0 },
+	"burial_rites": { "ring": 0, "deg": 170.0 },
+	# Ring 1 (Bronze Age — 6 Techs + 3 Ideas)
+	"irrigation": { "ring": 1, "deg": -155.0 },
+	"selective_breeding": { "ring": 1, "deg": -115.0 },
+	"animal_training": { "ring": 1, "deg": -75.0 },
+	"bronze_working": { "ring": 1, "deg": -20.0 },
+	"masonry": { "ring": 1, "deg": 35.0 },
+	"the_wheel": { "ring": 1, "deg": 85.0 },
+	"writing": { "ring": 1, "deg": 125.0 },
+	"currency": { "ring": 1, "deg": 158.0 },
+	"code_of_laws": { "ring": 1, "deg": -180.0 },
+	# Ring 2 (Iron Age — 6 Techs + 2 Ideas)
+	"iron_plow": { "ring": 2, "deg": -150.0 },
+	"chariots_and_wagons": { "ring": 2, "deg": -80.0 },
+	"iron_smelting": { "ring": 2, "deg": -25.0 },
+	"siegecraft": { "ring": 2, "deg": 20.0 },
+	"waterwheel": { "ring": 2, "deg": 60.0 },
+	"road_networks": { "ring": 2, "deg": 95.0 },
+	"cartography": { "ring": 2, "deg": 135.0 },
+	"philosophy": { "ring": 2, "deg": 175.0 },
+	# Ring 3 (Medieval Age)
+	"feudalism": { "ring": 3, "deg": -20.0 },
+	"fortification": { "ring": 3, "deg": 25.0 },
+	"engineering": { "ring": 3, "deg": 65.0 },
+	# Ring 4 (Industrial Age)
+	"gunpowder": { "ring": 4, "deg": -25.0 },
+	"steam_power": { "ring": 4, "deg": 20.0 },
+	"mass_production": { "ring": 4, "deg": 60.0 },
+	"railways": { "ring": 4, "deg": 100.0 },
+	# Ring 5 (Modern Age)
+	"radio": { "ring": 5, "deg": -38.0 },
+	"electricity": { "ring": 5, "deg": 20.0 },
+	"combustion": { "ring": 5, "deg": 62.0 },
+	"medicine": { "ring": 5, "deg": 132.0 },
+	# Ring 6 (Futuristic Age)
+	"orbital_networks": { "ring": 6, "deg": -20.0 },
+	"plasma_weapons": { "ring": 6, "deg": 15.0 },
+	"fusion": { "ring": 6, "deg": 48.0 },
+	"robotics": { "ring": 6, "deg": 82.0 },
 }
 
 var selected_tech_id: String = ""
@@ -376,22 +394,23 @@ func _draw_tech_bubble(font: Font, tid: String) -> void:
 	var is_selected: bool = (selected_tech_id == tid)
 	var prog: float = _civ_ref.get_research_progress_ratio(tid)
 
+	var is_idea_node: bool = EraCatalog.is_idea(tid)
 	var base_r: float = 35.0
-	var fill_col := Color("26344a")
-	var rim_col := Color("ffdf73")
-	var sub_txt: String = "IDEA"
-	var sub_col := Color("ffdf73")
+	var fill_col := Color("3b2254") if is_idea_node else Color("26344a")
+	var rim_col := Color("e68cf7") if is_idea_node else Color("ffdf73")
+	var sub_txt: String = "IDEA" if is_idea_node else "TECH"
+	var sub_col := Color("e68cf7") if is_idea_node else Color("ffdf73")
 
 	if is_done:
 		base_r = 33.0
-		fill_col = Color("234a31")
-		rim_col = Color("6da34d")
-		sub_txt = "DONE"
-		sub_col = Color("a3c95b")
+		fill_col = Color("3a2952") if is_idea_node else Color("234a31")
+		rim_col = Color("c57de8") if is_idea_node else Color("6da34d")
+		sub_txt = "IDEA ✓" if is_idea_node else "TECH ✓"
+		sub_col = Color("e68cf7") if is_idea_node else Color("a3c95b")
 	elif is_active:
 		base_r = 38.0
-		fill_col = Color("1d4f6e")
-		rim_col = Color("284b63")
+		fill_col = Color("4a2769") if is_idea_node else Color("1d4f6e")
+		rim_col = Color("e68cf7") if is_idea_node else Color("4fd1b5")
 		sub_txt = "%d%%" % roundi(prog * 100.0)
 		sub_col = Color("ffdf73")
 	elif prog > 0.005:
@@ -405,14 +424,26 @@ func _draw_tech_bubble(font: Font, tid: String) -> void:
 	# Breathing halos for active project or sparked ideas
 	if is_active:
 		var halo_a: float = 0.25 + 0.12 * sin(_anim_time * 4.0)
-		draw_circle(center, r + 9.0 * _zoom, Color(0.31, 0.82, 0.71, halo_a))
+		var h_col := Color(0.90, 0.55, 0.97, halo_a) if is_idea_node else Color(0.31, 0.82, 0.71, halo_a)
+		draw_circle(center, r + 9.0 * _zoom, h_col)
 	elif not is_done:
 		var halo_a: float = 0.16 + 0.10 * sin(_anim_time * 2.6 + float(tid.hash() & 7))
-		draw_circle(center, r + 6.0 * _zoom, Color(1.0, 0.87, 0.45, halo_a))
+		var h_col := Color(0.90, 0.55, 0.97, halo_a) if is_idea_node else Color(1.0, 0.87, 0.45, halo_a)
+		draw_circle(center, r + 6.0 * _zoom, h_col)
 
-	# Bubble body + rim
-	draw_circle(center, r, fill_col)
-	draw_arc(center, r, 0.0, TAU, 36, rim_col, 2.5 if is_done else 2.2)
+	# Bubble body + rim: Ideas render as octagonal medallions, Technologies as classic circles
+	if is_idea_node:
+		var oct_pts := PackedVector2Array()
+		for oi in range(8):
+			var ang: float = (TAU * float(oi) / 8.0) + PI / 8.0
+			oct_pts.append(center + Vector2(cos(ang), sin(ang)) * r)
+		draw_colored_polygon(oct_pts, fill_col)
+		var oct_closed := PackedVector2Array(oct_pts)
+		oct_closed.append(oct_pts[0])
+		draw_polyline(oct_closed, rim_col, 2.5 if is_done else 2.2, true)
+	else:
+		draw_circle(center, r, fill_col)
+		draw_arc(center, r, 0.0, TAU, 36, rim_col, 2.5 if is_done else 2.2)
 
 	# Radial progress arc for active project or paused idea with saved progress
 	if is_active:

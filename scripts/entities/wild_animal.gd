@@ -48,14 +48,14 @@ func setup(p_species: String, p_world: WorldMap, p_pool: ProjectilePool, spawn_p
 		attack_damage = 9.0
 		move_speed = 50.0
 		aggro_radius = 74.0
-		leash_radius = 148.0
+		leash_radius = 288.0 # 18 tiles so wolves can be lured back to town for Domestication
 		food_reward = 12
 	else:
 		max_hp = 45.0
 		attack_damage = 6.0
 		move_speed = 38.0
 		aggro_radius = 52.0
-		leash_radius = 118.0
+		leash_radius = 256.0 # 16 tiles so boars can be lured back to town for Domestication
 		food_reward = 18
 	hp = max_hp
 
@@ -88,22 +88,45 @@ func _process(delta: float) -> void:
 	if _scan_timer >= 0.45:
 		_scan_timer = 0.0
 		_refresh_target()
+		_check_lure_domestication()
 
 	if is_instance_valid(_target):
-		if global_position.distance_to(den_pos) > leash_radius:
+		var should_flee: bool = (species == "boar") or (hp <= max_hp * 0.30)
+		if should_flee:
+			# Boars always flee away from units (herdable!); low-HP Wolves also break off and flee
+			var away: Vector2 = global_position - _target.global_position
+			var dist_u: float = away.length()
+			if dist_u > aggro_radius * 1.9:
+				_target = null
+			else:
+				var flee_dir: Vector2 = away.normalized() if dist_u > 0.1 else Vector2.RIGHT
+				var flee_dest: Vector2 = global_position + flee_dir * 40.0
+				_move_towards(flee_dest, move_speed * 1.12 * delta)
+		elif not (species == "wolf" and _is_target_holding_food(_target)) and global_position.distance_to(den_pos) > leash_radius:
 			_target = null
 		else:
-			var to_t: Vector2 = _target.global_position - global_position
-			var d: float = to_t.length()
-			if _sprite != null and absf(to_t.x) > 0.2:
-				_sprite.flip_h = to_t.x < 0.0
-			if d <= attack_range:
-				if _attack_timer <= 0.0:
-					_attack_timer = attack_cooldown
-					if _target.has_method("take_damage"):
-						_target.call("take_damage", attack_damage, self)
+			# Wolves only chase inside a Town Hall's 8-tile radius if the target unit is carrying food
+			var blocked_by_town: bool = false
+			if species == "wolf":
+				var t_civ: Variant = _target.get("civ")
+				if t_civ != null and t_civ is Civilization:
+					var hall_pos: Vector2 = (t_civ as Civilization).get_drop_off_world_pos()
+					if not _is_target_holding_food(_target) and _target.global_position.distance_to(hall_pos) <= 8.0 * float(WorldMap.TILE_SIZE):
+						blocked_by_town = true
+			if blocked_by_town:
+				_target = null
 			else:
-				_move_towards(_target.global_position, move_speed * delta)
+				var to_t: Vector2 = _target.global_position - global_position
+				var d: float = to_t.length()
+				if _sprite != null and absf(to_t.x) > 0.2:
+					_sprite.flip_h = to_t.x < 0.0
+				if d <= attack_range:
+					if _attack_timer <= 0.0:
+						_attack_timer = attack_cooldown
+						if _target.has_method("take_damage"):
+							_target.call("take_damage", attack_damage, self)
+				else:
+					_move_towards(_target.global_position, move_speed * delta)
 	else:
 		_wander_timer -= delta
 		if _wander_timer <= 0.0:
@@ -142,9 +165,39 @@ func _move_towards(dest: Vector2, step: float) -> void:
 		_sprite.position = Vector2(0.0, -absf(sin(_anim_phase)) * 1.4)
 
 
+func _check_lure_domestication() -> void:
+	# Luring a live wild animal near a Town Hall (or kiting it with a citizen) can spark Domestication;
+	# if it sparks, GameManager immediately turns this animal friendly and sends it to the Town Hall!
+	if hp <= 0.0:
+		return
+	var lurer: Node2D = _target if is_instance_valid(_target) else null
+	for c_var in all_civs_ref:
+		var other_civ: Civilization = c_var
+		if other_civ == null or not other_civ.is_alive():
+			continue
+		if other_civ.has_tech("domestication") or other_civ.discovered_ideas.has("domestication"):
+			continue
+		var near_hall: bool = global_position.distance_to(other_civ.get_drop_off_world_pos()) <= 8.0 * float(WorldMap.TILE_SIZE)
+		if not near_hall:
+			continue
+		var actor: Node2D = lurer if (lurer != null and lurer.get("civ") == other_civ) else null
+		if actor == null:
+			for u_var in other_civ.citizens:
+				if is_instance_valid(u_var) and (u_var as Node2D).global_position.distance_to(global_position) <= 112.0:
+					actor = u_var
+					break
+		if actor != null:
+			other_civ.record_story_eureka("corralled_beast", actor, true, 3.0, 0.75)
+			return
+
+
+func _is_target_holding_food(node: Node2D) -> bool:
+	return is_instance_valid(node) and str(node.get("carry_type")) == "food" and int(node.get("carry_amount")) > 0
+
+
 func _refresh_target() -> void:
 	if is_instance_valid(_target):
-		if _target.global_position.distance_to(den_pos) <= leash_radius:
+		if (species == "wolf" and _is_target_holding_food(_target)) or _target.global_position.distance_to(den_pos) <= leash_radius:
 			return
 		_target = null
 	var best: Node2D = null
@@ -179,8 +232,15 @@ func take_damage(amount: float, attacker: Node2D) -> void:
 			var atk_civ_var: Variant = attacker.get("civ")
 			if atk_civ_var != null and atk_civ_var is Civilization:
 				var atk_civ: Civilization = atk_civ_var
-				atk_civ.deposit_resource("food", food_reward)
-				atk_civ.chronicle_notice.emit(atk_civ, "Hunted %s: +%d Food!" % [get_display_name(), food_reward])
+				var bonus_food: int = 5 if atk_civ.has_tech("hunting") else 0
+				var total_food: int = food_reward + bonus_food
+				atk_civ.deposit_resource("food", total_food)
+				atk_civ.record_eureka_action("hunt_animal", attacker)
+				var atk_role: String = str(attacker.get("role"))
+				if atk_role == "worker":
+					atk_civ.record_story_eureka("unarmed_scrap", attacker)
+				atk_civ.record_story_eureka("first_blood", attacker)
+				atk_civ.chronicle_notice.emit(atk_civ, "Hunted %s: +%d Food!" % [get_display_name(), total_food])
 			if attacker.has_method("gain_stat_xp"):
 				attacker.call("gain_stat_xp", "strength", 1.0)
 				attacker.call("gain_stat_xp", "speed", 0.8)

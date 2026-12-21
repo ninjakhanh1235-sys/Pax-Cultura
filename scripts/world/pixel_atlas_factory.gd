@@ -87,6 +87,12 @@ static func build_all_unit_textures() -> Dictionary:
 		"clubman": _build_clubman_textures(),
 		"slingshotter": _build_slingshotter_textures(),
 		"wood_shield": _build_wood_shield_textures(),
+		"torchbearer": _build_era_unit_textures("torchbearer"),
+		"shaman": _build_era_unit_textures("shaman"),
+		"dog": _build_era_unit_textures("dog"),
+		"horseman": _build_era_unit_textures("horseman"),
+		"chariot": _build_era_unit_textures("chariot"),
+		"wagon": _build_era_unit_textures("wagon"),
 		"spearman": _build_era_unit_textures("spearman"),
 		"hunter": _build_era_unit_textures("hunter"),
 		"soldier": _build_soldier_textures(),
@@ -115,8 +121,11 @@ static func build_all_building_textures() -> Dictionary:
 		"house": _build_house_textures(),
 		"shed_house": _build_shed_house_textures(),
 		"farm": _build_farm_textures(),
+		"pasture": _build_era_building_textures("pasture"),
+		"paved_road": _build_era_building_textures("paved_road"),
 		"lumber_camp": _build_lumber_camp_textures(),
 		"palisade": _build_era_building_textures("palisade"),
+		"training_grounds": _build_era_building_textures("training_grounds"),
 		"watchtower": _build_watchtower_textures(),
 		"barracks": _build_barracks_textures(),
 		"library": _build_library_textures(),
@@ -786,7 +795,19 @@ static func _build_farm_textures() -> Dictionary:
 	_fill_rect(mask, 4, 2, 4, 2, Color(1, 1, 1, 1))
 
 	_apply_1px_outline(base, C_OUTLINE)
-	return _pack_entity_override("buildings/farm", base, mask)
+	var primary: Dictionary = _pack_entity_override("buildings/farm", base, mask)
+	var variants: Array[Dictionary] = [primary]
+	for v_idx in range(1, 8):
+		var v_path: String = "res://assets/sprites/buildings/farm_%d.png" % v_idx
+		var v_abs: String = ProjectSettings.globalize_path(v_path)
+		if not ResourceLoader.exists(v_path) and not FileAccess.file_exists(v_abs):
+			continue
+		var v_base: Texture2D = load_or_make_texture(v_path, base)
+		var v_mask_path: String = "res://assets/sprites/buildings/farm_%d_mask.png" % v_idx
+		var v_mask: Texture2D = load_or_make_texture(v_mask_path, mask)
+		variants.append({ "base": v_base, "mask": v_mask })
+	primary["variants"] = variants
+	return primary
 
 
 static func _build_lumber_camp_textures() -> Dictionary:
@@ -1141,6 +1162,69 @@ static func _build_weapon_texture(weapon_id: String) -> Texture2D:
 	return load_or_make_texture("res://assets/sprites/weapons/%s.png" % weapon_id, img)
 
 
+static var _tool_texture_cache: Dictionary = {}
+
+
+static func get_work_tool_texture(tool_type: String, tier: String) -> Texture2D:
+	var key: String = "%s_%s" % [tool_type, tier]
+	if _tool_texture_cache.has(key):
+		return _tool_texture_cache[key]
+
+	var head_dark: Color = C_STONE_DARK
+	var head_mid: Color = C_STONE
+	var head_hi: Color = C_STONE_HI
+	if tier == "bronze":
+		head_dark = Color("8a5a24")
+		head_mid = Color("d49b4b")
+		head_hi = Color("ffdf73")
+	elif tier == "iron":
+		head_dark = Color("576069")
+		head_mid = Color("b6c0cc")
+		head_hi = Color("f2efe9")
+
+	var img := Image.create(16, 16, false, Image.FORMAT_RGBA8)
+	img.fill(Color(0, 0, 0, 0))
+
+	match tool_type:
+		"axe":
+			# Wooden handle + curved chopping blade
+			_fill_rect(img, 7, 5, 1, 8, C_WOOD_DARK)
+			_fill_rect(img, 8, 5, 1, 8, C_WOOD)
+			_fill_rect(img, 9, 3, 3, 4, head_mid)
+			_fill_rect(img, 11, 3, 1, 4, head_hi)
+			_fill_rect(img, 9, 6, 2, 1, head_dark)
+		"pickaxe":
+			# Wooden handle + dual-pointed mining head
+			_fill_rect(img, 7, 5, 1, 8, C_WOOD_DARK)
+			_fill_rect(img, 8, 5, 1, 8, C_WOOD)
+			_fill_rect(img, 5, 3, 6, 2, head_mid)
+			_fill_rect(img, 6, 3, 4, 1, head_hi)
+			img.set_pixel(4, 4, head_dark)
+			img.set_pixel(11, 4, head_hi)
+			img.set_pixel(11, 5, head_dark)
+		"hoe":
+			# Wooden handle + angled tilling blade
+			_fill_rect(img, 7, 4, 1, 9, C_WOOD_DARK)
+			_fill_rect(img, 8, 4, 1, 9, C_WOOD)
+			_fill_rect(img, 8, 3, 4, 2, head_mid)
+			_fill_rect(img, 11, 4, 1, 3, head_hi)
+			img.set_pixel(10, 4, head_dark)
+		"hammer":
+			# Wooden handle + heavy mallet head
+			_fill_rect(img, 7, 6, 1, 7, C_WOOD_DARK)
+			_fill_rect(img, 8, 6, 1, 7, C_WOOD)
+			_fill_rect(img, 5, 3, 6, 3, head_mid)
+			_fill_rect(img, 6, 3, 4, 1, head_hi)
+			_fill_rect(img, 5, 5, 6, 1, head_dark)
+		_:
+			return null
+
+	_apply_1px_outline(img, C_OUTLINE)
+	var tex: Texture2D = load_or_make_texture("res://assets/sprites/tools/%s.png" % key, img)
+	_tool_texture_cache[key] = tex
+	return tex
+
+
 static func _make_strip_tileset(tex: Texture2D, count: int, tile_size: Vector2i) -> TileSet:
 	var ts := TileSet.new()
 	ts.tile_size = tile_size
@@ -1378,6 +1462,70 @@ static func _build_era_unit_textures(role_id: String) -> Dictionary:
 	var offhand_id: String = ""
 
 	match role_id:
+		"torchbearer":
+			_fill_rect(base, 6, 3, 4, 3, C_SKIN)
+			_fill_rect(base, 6, 2, 4, 1, C_WOOD_DARK)
+			_fill_rect(base, 5, 6, 6, 6, Color(0.84, 0.84, 0.84, 1.0))
+			_fill_rect(mask, 5, 6, 6, 6, Color(1, 1, 1, 1))
+			# Raised flaming torch on right
+			_fill_rect(base, 11, 5, 1, 6, C_WOOD_DARK)
+			_fill_rect(base, 10, 2, 3, 3, C_FIRE)
+			base.set_pixel(11, 3, C_GOLD_HI)
+			_fill_rect(base, 6, 12, 2, 2, C_WOOD_DARK)
+			_fill_rect(base, 9, 12, 2, 2, C_WOOD_DARK)
+		"shaman":
+			_fill_rect(base, 6, 3, 4, 3, C_SKIN)
+			# Antlered spirit hood
+			_fill_rect(base, 5, 2, 6, 2, C_WOOD)
+			base.set_pixel(4, 1, C_IVORY)
+			base.set_pixel(11, 1, C_IVORY)
+			_fill_rect(base, 5, 6, 6, 7, Color(0.84, 0.84, 0.84, 1.0))
+			_fill_rect(mask, 5, 6, 6, 7, Color(1, 1, 1, 1))
+			# Spirit staff with teal charm
+			_fill_rect(base, 11, 4, 1, 9, C_WOOD_DARK)
+			_fill_rect(base, 10, 3, 3, 2, C_TEAL)
+			_fill_rect(base, 6, 13, 2, 1, C_WOOD_DARK)
+			_fill_rect(base, 9, 13, 2, 1, C_WOOD_DARK)
+		"dog":
+			_fill_rect(base, 4, 8, 8, 4, C_WOOD)
+			_fill_rect(base, 10, 6, 3, 3, C_SAND_DARK)
+			base.set_pixel(12, 7, C_OUTLINE)
+			base.set_pixel(3, 7, C_WOOD_DARK)
+			_fill_rect(base, 5, 12, 2, 2, C_WOOD_DARK)
+			_fill_rect(base, 10, 12, 2, 2, C_WOOD_DARK)
+			_fill_rect(base, 9, 8, 2, 2, Color(0.90, 0.90, 0.90, 1.0))
+			_fill_rect(mask, 9, 8, 2, 2, Color(1, 1, 1, 1))
+		"horseman":
+			# Horse body + mounted faction rider
+			_fill_rect(base, 3, 8, 10, 4, C_WOOD)
+			_fill_rect(base, 11, 6, 3, 4, C_WOOD_DARK)
+			_fill_rect(base, 4, 12, 2, 2, C_WOOD_DARK)
+			_fill_rect(base, 10, 12, 2, 2, C_WOOD_DARK)
+			_fill_rect(base, 6, 2, 4, 3, C_SKIN)
+			_fill_rect(base, 5, 5, 6, 4, Color(0.86, 0.86, 0.86, 1.0))
+			_fill_rect(mask, 5, 5, 6, 4, Color(1, 1, 1, 1))
+			weapon_id = "spear"
+			weapon_style = "thrust"
+		"chariot":
+			# Wheeled war chariot + horse front
+			_fill_rect(base, 2, 7, 7, 5, C_WOOD_DARK)
+			_fill_rect(base, 3, 8, 5, 3, Color(0.88, 0.88, 0.88, 1.0))
+			_fill_rect(mask, 3, 8, 5, 3, Color(1, 1, 1, 1))
+			_fill_rect(base, 3, 11, 3, 3, C_GOLD)
+			_fill_rect(base, 9, 8, 5, 4, C_WOOD)
+			_fill_rect(base, 12, 6, 2, 3, C_WOOD_DARK)
+			_fill_rect(base, 4, 3, 3, 4, C_SKIN)
+			weapon_id = "bow"
+			weapon_style = "bow"
+		"wagon":
+			# Covered supply wagon
+			_fill_rect(base, 2, 5, 10, 6, C_IVORY)
+			_fill_rect(base, 2, 10, 10, 2, C_WOOD_DARK)
+			_fill_rect(base, 4, 6, 6, 2, Color(0.88, 0.88, 0.88, 1.0))
+			_fill_rect(mask, 4, 6, 6, 2, Color(1, 1, 1, 1))
+			_fill_rect(base, 3, 12, 3, 2, C_WOOD)
+			_fill_rect(base, 9, 12, 3, 2, C_WOOD)
+			_fill_rect(base, 12, 8, 3, 4, C_WOOD)
 		"spearman":
 			_fill_rect(base, 6, 3, 4, 3, C_SKIN)
 			_fill_rect(base, 6, 2, 4, 1, C_WOOD)
@@ -1494,7 +1642,7 @@ static func _build_era_unit_textures(role_id: String) -> Dictionary:
 
 
 static func _build_era_building_textures(b_id: String) -> Dictionary:
-	var is_1x1: bool = (b_id == "palisade")
+	var is_1x1: bool = (b_id == "palisade" or b_id == "paved_road")
 	var w: int = 16 if is_1x1 else 32
 	var h: int = 16 if (is_1x1 or b_id == "rail_depot") else 32
 	var base := Image.create(w, h, false, Image.FORMAT_RGBA8)
@@ -1503,6 +1651,43 @@ static func _build_era_building_textures(b_id: String) -> Dictionary:
 	mask.fill(Color(0, 0, 0, 1))
 
 	match b_id:
+		"paved_road":
+			_fill_rect(base, 1, 1, 14, 14, C_STONE_DARK)
+			_fill_rect(base, 2, 2, 12, 12, C_STONE)
+			for ry in range(3, 13, 3):
+				for rx in range(3, 13, 4):
+					_fill_rect(base, rx, ry, 2, 2, C_STONE_HI)
+		"training_grounds":
+			# Dirt sparring yard + wooden palisade back + straw dummies + faction banner
+			_fill_rect(base, 3, 12, 26, 18, C_SAND_DARK)
+			_fill_rect(base, 4, 14, 24, 14, C_SAND)
+			_fill_rect(base, 3, 6, 26, 7, C_WOOD)
+			_fill_rect(base, 3, 6, 3, 10, C_WOOD_DARK)
+			_fill_rect(base, 26, 6, 3, 10, C_WOOD_DARK)
+			# Two sparring dummies
+			_fill_rect(base, 8, 16, 4, 6, C_WOOD_DARK)
+			_fill_rect(base, 9, 15, 2, 3, C_WHEAT)
+			_fill_rect(base, 20, 16, 4, 6, C_WOOD_DARK)
+			_fill_rect(base, 21, 15, 2, 3, C_WHEAT)
+			# Weapon rack & faction banner
+			_fill_rect(base, 13, 3, 6, 5, Color(0.88, 0.88, 0.88, 1.0))
+			_fill_rect(mask, 13, 3, 6, 5, Color(1, 1, 1, 1))
+		"pasture":
+			# Open grassy paddock with wooden corner rails, hay bale & two grazing sheep/cattle
+			_fill_rect(base, 2, 4, 28, 25, C_GRASS)
+			_fill_rect(base, 4, 6, 24, 21, C_GRASS_HI)
+			_fill_rect(base, 2, 4, 28, 2, C_WOOD)
+			_fill_rect(base, 2, 27, 28, 2, C_WOOD_DARK)
+			_fill_rect(base, 2, 4, 2, 25, C_WOOD)
+			_fill_rect(base, 28, 4, 2, 25, C_WOOD_DARK)
+			# Grazing livestock (ivory wool + dark heads)
+			_fill_rect(base, 7, 11, 5, 4, C_IVORY)
+			_fill_rect(base, 11, 12, 2, 2, C_ROCK_DEEP)
+			_fill_rect(base, 18, 17, 5, 4, C_IVORY)
+			_fill_rect(base, 17, 18, 2, 2, C_ROCK_DEEP)
+			# Golden hay stack
+			_fill_rect(base, 20, 8, 5, 4, C_WHEAT)
+			_fill_rect(base, 21, 7, 3, 2, C_GOLD_HI)
 		"palisade":
 			_fill_rect(base, 2, 4, 12, 10, C_WOOD)
 			_fill_rect(base, 3, 2, 2, 12, C_WOOD_DARK)

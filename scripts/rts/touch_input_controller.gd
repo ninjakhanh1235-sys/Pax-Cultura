@@ -936,7 +936,8 @@ func _find_selectable_friendly_building(world_pos: Vector2) -> Node2D:
 	var b: Node2D = world_map.get_building_at_cell(cell)
 	if is_instance_valid(b) and b.get("civ") == player_civ and bool(b.get("is_constructed")):
 		var b_id: String = str(b.get("building_id"))
-		if b_id == "barracks" or b_id == "mech_bay" or b_id == "town_hall" or b_id == "shed_house":
+		var has_upgrade: bool = b.has_method("get_upgrade_target_id") and not str(b.call("get_upgrade_target_id")).is_empty()
+		if b_id == "training_grounds" or b_id == "barracks" or b_id == "mech_bay" or b_id == "town_hall" or b_id == "shed_house" or has_upgrade:
 			return b
 	return null
 

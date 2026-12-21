@@ -14,6 +14,7 @@ signal build_selected(building_id: String)
 signal confirm_build_requested
 signal cancel_build_requested
 signal train_unit_role_requested(role_id: String)
+signal upgrade_building_requested(building: Node2D)
 signal unlock_node_requested(node_id: String)
 signal recruit_specialist_requested(spec_role: String)
 const ResearchBubbleMapScript = preload("res://scripts/ui/research_bubble_map.gd")
@@ -100,11 +101,21 @@ var _update_notes_label: Label
 var _pending_apk_url: String = ""
 var _pending_release_url: String = ""
 
+# Discovery / Invention Milestone Banner
+var _discovery_banner: PanelContainer
+var _discovery_title_label: Label
+var _discovery_body_label: Label
+var _discovery_action_btn: Button
+var _discovery_tech_id: String = ""
+var _discovery_banner_timer: float = 0.0
+
 var _barracks_panel: PanelContainer
 var _barracks_title_label: Label
 var _barracks_melee_btn: Button
 var _barracks_ranged_btn: Button
 var _barracks_heavy_btn: Button
+var _barracks_upgrade_btn: Button
+var _barracks_special_btns: Dictionary = {} # role_id -> Button
 var _town_hall_panel: PanelContainer
 var _th_header_label: Label
 var _th_rows: Dictionary = {} # res_key -> { "stock": Label, "minus": Button, "plus": Button, "sell": Button, "auto": Button }
@@ -175,6 +186,12 @@ func _ready() -> void:
 
 
 func _process(delta: float) -> void:
+	if _discovery_banner_timer > 0.0 and _discovery_banner != null:
+		_discovery_banner_timer = maxf(0.0, _discovery_banner_timer - delta)
+		if _discovery_banner_timer <= 0.0:
+			_discovery_banner.visible = false
+		elif _discovery_banner_timer < 0.75:
+			_discovery_banner.modulate.a = clampf(_discovery_banner_timer / 0.75, 0.0, 1.0)
 	_refresh_timer += delta
 	if _refresh_timer >= 0.25:
 		_refresh_timer = 0.0
@@ -289,7 +306,8 @@ func update_selected_building(building: Node2D) -> void:
 	_selected_building_ref = building if is_instance_valid(building) else null
 	var b_id: String = str(_selected_building_ref.get("building_id")) if _selected_building_ref != null else ""
 	var is_storage_b: bool = (b_id == "town_hall" or b_id == "shed_house")
-	var is_train_b: bool = (b_id == "barracks" or b_id == "mech_bay")
+	var has_upgrade: bool = _selected_building_ref != null and _selected_building_ref.has_method("get_upgrade_target_id") and not str(_selected_building_ref.call("get_upgrade_target_id")).is_empty()
+	var is_train_b: bool = (b_id == "training_grounds" or b_id == "barracks" or b_id == "mech_bay" or has_upgrade)
 	if _barracks_panel != null:
 		_barracks_panel.visible = is_train_b
 	if _town_hall_panel != null:
@@ -467,7 +485,8 @@ func _refresh_dynamic_labels() -> void:
 		return
 	elif valid_sel.size() == 1:
 		var c: Citizen = valid_sel[0]
-		_sel_header_label.text = "%s #%d  |  HP %.0f/%.0f  |  Stam %.0f%%" % [c.get_display_role_name(), c.citizen_id + 1, c.hp, c.max_hp, c.stamina]
+		var c_label: String = "%s (%s)" % [c.citizen_name, c.get_display_role_name()] if not c.citizen_name.is_empty() else "%s #%d" % [c.get_display_role_name(), c.citizen_id + 1]
+		_sel_header_label.text = "%s  |  HP %.0f/%.0f  |  Stam %.0f%%" % [c_label, c.hp, c.max_hp, c.stamina]
 		var cargo: String = "Cargo: %d/%d %s" % [c.carry_amount, c.carry_capacity, c.carry_type.capitalize()] if c.carry_amount > 0 else ("Spells: %s" % c.get_known_spell_names() if c.is_magic_capable() else "Hunger: %.0f%%" % c.hunger)
 		_sel_detail_label.text = "%s  |  %s" % [c.get_status_text(), cargo]
 
@@ -513,18 +532,43 @@ func _refresh_barracks_panel() -> void:
 		_barracks_panel.visible = false
 		return
 	var b_id: String = str(_selected_building_ref.get("building_id"))
-	var b_name: String = "Mech Bay" if b_id == "mech_bay" else "Barracks"
+	var is_trainer: bool = (b_id == "training_grounds" or b_id == "barracks" or b_id == "mech_bay")
+	var b_name: String = str(_selected_building_ref.get("display_name")) if not str(_selected_building_ref.get("display_name")).is_empty() else b_id.replace("_", " ").capitalize()
 	var inv: Dictionary = _selected_building_ref.get("local_inventory")
 	var q_arr: Array = _selected_building_ref.get("pending_train_queue")
 	var q_txt: String = " | Queue: %d" % q_arr.size() if not q_arr.is_empty() else ""
-	_barracks_title_label.text = "%s — Stock: %dW %dS %dO %dOil%s" % [
-		b_name,
-		int(inv.get("wood", 0)),
-		int(inv.get("stone", 0)),
-		int(inv.get("ore", 0)),
-		int(inv.get("oil", 0)),
-		q_txt,
-	]
+	if is_trainer:
+		_barracks_title_label.text = "%s — Stock: %dW %dS %dO %dOil%s" % [
+			b_name,
+			int(inv.get("wood", 0)),
+			int(inv.get("stone", 0)),
+			int(inv.get("ore", 0)),
+			int(inv.get("oil", 0)),
+			q_txt,
+		]
+	else:
+		_barracks_title_label.text = b_name
+
+	# In-place building upgrade button (e.g. Training Grounds -> Barracks, Palisade -> Stone Wall)
+	if _barracks_upgrade_btn != null:
+		var up_id: String = str(_selected_building_ref.call("get_upgrade_target_id")) if _selected_building_ref.has_method("get_upgrade_target_id") else ""
+		if not up_id.is_empty():
+			var up_def: Dictionary = BuildingCatalog.get_def(up_id)
+			var up_name: String = str(up_def.get("name", up_id.capitalize()))
+			var up_g: int = int(_selected_building_ref.call("get_upgrade_gold_cost")) if _selected_building_ref.has_method("get_upgrade_gold_cost") else 0
+			_barracks_upgrade_btn.visible = true
+			_barracks_upgrade_btn.text = "Upgrade -> %s (%dG)" % [up_name, up_g]
+			_barracks_upgrade_btn.disabled = not bool(_selected_building_ref.call("can_upgrade_in_place"))
+		else:
+			_barracks_upgrade_btn.visible = false
+
+	_barracks_melee_btn.visible = is_trainer
+	_barracks_ranged_btn.visible = is_trainer
+	_barracks_heavy_btn.visible = is_trainer
+	for sb_var in _barracks_special_btns.values():
+		(sb_var as Button).visible = false
+	if not is_trainer:
+		return
 
 	var has_worker: bool = false
 	for c_var in _civ_ref.citizens:
@@ -534,16 +578,39 @@ func _refresh_barracks_panel() -> void:
 	var q_full: bool = q_arr.size() >= 6
 
 	var front_r: String = _civ_ref.get_frontline_unit_role()
+	if b_id == "training_grounds" and front_r != "clubman" and front_r != "spearman":
+		front_r = "spearman" if _civ_ref.has_tech("stone_tools") else "clubman"
 	var front_req: Dictionary = Building.get_unit_supply_requirement(front_r)
 	var front_gold: int = Building.get_unit_gold_cost(front_r, _civ_ref)
 	var rang_r: String = _civ_ref.get_ranged_unit_role()
+	if b_id == "training_grounds" and rang_r != "slingshotter" and rang_r != "archer":
+		rang_r = "archer" if _civ_ref.has_tech("hunting") else "slingshotter"
 	var rang_req: Dictionary = Building.get_unit_supply_requirement(rang_r)
 	var rang_gold: int = Building.get_unit_gold_cost(rang_r, _civ_ref)
 
-	_barracks_melee_btn.text = "%s (%dG + %d %s)" % [front_r.replace("_", " ").capitalize(), front_gold, int(front_req["amount"]), str(front_req["key"]).capitalize()]
+	_barracks_melee_btn.text = "%s (%dG+%d%s)" % [front_r.replace("_", " ").capitalize(), front_gold, int(front_req["amount"]), str(front_req["key"]).substr(0, 1).to_upper()]
 	_barracks_melee_btn.disabled = (not has_worker) or q_full or (not _civ_ref.can_afford({ "gold": front_gold }))
-	_barracks_ranged_btn.text = "%s (%dG + %d %s)" % [rang_r.replace("_", " ").capitalize(), rang_gold, int(rang_req["amount"]), str(rang_req["key"]).capitalize()]
+	_barracks_ranged_btn.text = "%s (%dG+%d%s)" % [rang_r.replace("_", " ").capitalize(), rang_gold, int(rang_req["amount"]), str(rang_req["key"]).substr(0, 1).to_upper()]
 	_barracks_ranged_btn.disabled = (not has_worker) or q_full or (not _civ_ref.can_afford({ "gold": rang_gold }))
+
+	# Unlockable specialist / era unit buttons (Torchbearer, Shaman, Dog, Horseman, Chariot, Wagon)
+	var special_unlocks: Dictionary = {
+		"torchbearer": _civ_ref.has_tech("controlled_fire"),
+		"shaman": _civ_ref.has_tech("burial_rites"),
+		"dog": _civ_ref.has_tech("animal_training"),
+		"horseman": _civ_ref.has_tech("animal_training"),
+		"chariot": _civ_ref.has_tech("chariots_and_wagons"),
+		"wagon": _civ_ref.has_tech("chariots_and_wagons"),
+	}
+	for s_role in special_unlocks.keys():
+		if _barracks_special_btns.has(s_role) and bool(special_unlocks[s_role]):
+			var s_btn: Button = _barracks_special_btns[s_role]
+			var s_req: Dictionary = Building.get_unit_supply_requirement(s_role)
+			var s_gold: int = Building.get_unit_gold_cost(s_role, _civ_ref)
+			s_btn.visible = true
+			s_btn.text = "%s (%dG+%d%s)" % [s_role.capitalize(), s_gold, int(s_req["amount"]), str(s_req["key"]).substr(0, 1).to_upper()]
+			var pop_ok: bool = (_civ_ref.citizens.size() < _civ_ref.pop_cap) if s_role == "dog" else has_worker
+			s_btn.disabled = (not pop_ok) or q_full or (not _civ_ref.can_afford({ "gold": s_gold }))
 
 	if b_id == "mech_bay" or _civ_ref.has_tech("robotics"):
 		var mech_req: Dictionary = Building.get_unit_supply_requirement("mech")
@@ -1138,10 +1205,11 @@ func _build_ui() -> void:
 	new_map_btn.pressed.connect(func() -> void: new_island_requested.emit())
 	top_bar.add_child(new_map_btn)
 
-	# --- WORLD CHRONICLE PROCLAMATION TICKER ---
+	# --- WORLD CHRONICLE PROCLAMATION TICKER (Hidden per user preference; rival info remains in Council drawer) ---
 	var chronicle_panel := _make_panel(Color("141013"), Color("3c7899"))
 	chronicle_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	chronicle_panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	chronicle_panel.visible = false
 	root_vbox.add_child(chronicle_panel)
 
 	var chron_hbox := HBoxContainer.new()
@@ -1463,13 +1531,23 @@ func _build_ui() -> void:
 	cancel_build_btn.pressed.connect(func() -> void: cancel_build_requested.emit())
 	pl_hbox.add_child(cancel_build_btn)
 
-	# --- ORGANIC EUREKA RESEARCH JOURNAL DRAWER ---
+	# --- ORGANIC EUREKA RESEARCH JOURNAL DRAWER (Full-inset overlay so it never clips on mobile) ---
 	_era_tree_drawer = _make_panel(Color("1b2632"), Color("4fd1b5"))
 	_era_tree_drawer.visible = false
-	root_vbox.add_child(_era_tree_drawer)
+	_era_tree_drawer.anchor_left = 0.04
+	_era_tree_drawer.anchor_top = 0.05
+	_era_tree_drawer.anchor_right = 0.96
+	_era_tree_drawer.anchor_bottom = 0.95
+	_era_tree_drawer.offset_left = 0.0
+	_era_tree_drawer.offset_top = 0.0
+	_era_tree_drawer.offset_right = 0.0
+	_era_tree_drawer.offset_bottom = 0.0
+	add_child(_era_tree_drawer)
 
 	var era_vbox := VBoxContainer.new()
-	era_vbox.add_theme_constant_override("separation", 6)
+	era_vbox.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	era_vbox.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	era_vbox.add_theme_constant_override("separation", 5)
 	_era_tree_drawer.add_child(era_vbox)
 
 	var era_hdr := HBoxContainer.new()
@@ -1480,12 +1558,16 @@ func _build_ui() -> void:
 	era_titles.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	era_hdr.add_child(era_titles)
 
-	_era_header_label = _make_label("Research Map — Stone Age · 0 Discovered", Color("4fd1b5"), 14)
+	_era_header_label = _make_label("Research Map — Stone Age · 0 Discovered", Color("4fd1b5"), 13)
+	_era_header_label.clip_text = true
+	_era_header_label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	_era_alignment_label = _make_label("Avg INT: 50 · Schools: 0 · Libraries: 0", Color("c2c7cc"), 11)
+	_era_alignment_label.clip_text = true
+	_era_alignment_label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	era_titles.add_child(_era_header_label)
 	era_titles.add_child(_era_alignment_label)
 
-	var zoom_out_btn := _make_thumb_button("-", Vector2(36, 36), Color("24384a"))
+	var zoom_out_btn := _make_thumb_button("-", Vector2(34, 34), Color("24384a"))
 	zoom_out_btn.tooltip_text = "Zoom Out"
 	zoom_out_btn.pressed.connect(func() -> void:
 		if _research_bubble_map != null:
@@ -1493,7 +1575,7 @@ func _build_ui() -> void:
 	)
 	era_hdr.add_child(zoom_out_btn)
 
-	var zoom_in_btn := _make_thumb_button("+", Vector2(36, 36), Color("24384a"))
+	var zoom_in_btn := _make_thumb_button("+", Vector2(34, 34), Color("24384a"))
 	zoom_in_btn.tooltip_text = "Zoom In"
 	zoom_in_btn.pressed.connect(func() -> void:
 		if _research_bubble_map != null:
@@ -1501,7 +1583,7 @@ func _build_ui() -> void:
 	)
 	era_hdr.add_child(zoom_in_btn)
 
-	var fit_btn := _make_thumb_button("Fit", Vector2(48, 36), Color("284b63"))
+	var fit_btn := _make_thumb_button("Fit", Vector2(46, 34), Color("284b63"))
 	fit_btn.tooltip_text = "Center & Fit All Discovered Bubbles"
 	fit_btn.pressed.connect(func() -> void:
 		if _research_bubble_map != null:
@@ -1509,14 +1591,14 @@ func _build_ui() -> void:
 	)
 	era_hdr.add_child(fit_btn)
 
-	var era_close_btn := _make_thumb_button("Close", Vector2(68, 36), Color("576069"))
+	var era_close_btn := _make_thumb_button("Close", Vector2(64, 34), Color("576069"))
 	era_close_btn.pressed.connect(func() -> void: _era_tree_drawer.visible = false)
 	era_hdr.add_child(era_close_btn)
 
 	# Interactive expanding Research Bubble Map centerpiece
 	_research_bubble_map = ResearchBubbleMapScript.new()
 	_research_bubble_map.name = "ResearchBubbleMap"
-	_research_bubble_map.custom_minimum_size = Vector2(0, 275)
+	_research_bubble_map.custom_minimum_size = Vector2(0, 140)
 	_research_bubble_map.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_research_bubble_map.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	_research_bubble_map.bubble_selected.connect(func(tid: String) -> void:
@@ -1851,32 +1933,54 @@ func _build_ui() -> void:
 
 	var bar_hdr := HBoxContainer.new()
 	bar_vbox.add_child(bar_hdr)
-	_barracks_title_label = _make_label("Barracks — Train Units", Color("ffdf73"), 14)
+	_barracks_title_label = _make_label("Barracks — Train Units", Color("ffdf73"), 13)
 	_barracks_title_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_barracks_title_label.clip_text = true
+	_barracks_title_label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	bar_hdr.add_child(_barracks_title_label)
+	_barracks_upgrade_btn = _make_thumb_button("Upgrade", Vector2(148, 30), Color("d4a237"))
+	_style_button(_barracks_upgrade_btn, Color("d4a237"), Color("141013"))
+	_barracks_upgrade_btn.visible = false
+	_barracks_upgrade_btn.pressed.connect(func() -> void:
+		if is_instance_valid(_selected_building_ref):
+			upgrade_building_requested.emit(_selected_building_ref)
+	)
+	bar_hdr.add_child(_barracks_upgrade_btn)
 	var bar_close := _make_thumb_button("X", Vector2(34, 30), Color("576069"))
 	bar_close.pressed.connect(func() -> void: update_selected_building(null))
 	bar_hdr.add_child(bar_close)
 
-	var bar_btns := HBoxContainer.new()
-	bar_btns.add_theme_constant_override("separation", 6)
-	bar_vbox.add_child(bar_btns)
+	var bar_scroll := ScrollContainer.new()
+	bar_scroll.custom_minimum_size = Vector2(340, 46)
+	bar_scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	bar_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
+	bar_vbox.add_child(bar_scroll)
 
-	_barracks_melee_btn = _make_thumb_button("Train Melee", Vector2(126, 44), Color("8f2436"))
+	var bar_btns := HBoxContainer.new()
+	bar_btns.add_theme_constant_override("separation", 5)
+	bar_scroll.add_child(bar_btns)
+
+	_barracks_melee_btn = _make_thumb_button("Train Melee", Vector2(114, 40), Color("8f2436"))
 	_barracks_melee_btn.pressed.connect(func() -> void:
 		if _civ_ref != null:
-			train_unit_role_requested.emit(_civ_ref.get_frontline_unit_role())
+			var r_id: String = _civ_ref.get_frontline_unit_role()
+			if is_instance_valid(_selected_building_ref) and str(_selected_building_ref.get("building_id")) == "training_grounds":
+				r_id = "spearman" if _civ_ref.has_tech("stone_tools") else "clubman"
+			train_unit_role_requested.emit(r_id)
 	)
 	bar_btns.add_child(_barracks_melee_btn)
 
-	_barracks_ranged_btn = _make_thumb_button("Train Ranged", Vector2(126, 44), Color("284b63"))
+	_barracks_ranged_btn = _make_thumb_button("Train Ranged", Vector2(114, 40), Color("284b63"))
 	_barracks_ranged_btn.pressed.connect(func() -> void:
 		if _civ_ref != null:
-			train_unit_role_requested.emit(_civ_ref.get_ranged_unit_role())
+			var r_id: String = _civ_ref.get_ranged_unit_role()
+			if is_instance_valid(_selected_building_ref) and str(_selected_building_ref.get("building_id")) == "training_grounds":
+				r_id = "archer" if _civ_ref.has_tech("hunting") else "slingshotter"
+			train_unit_role_requested.emit(r_id)
 	)
 	bar_btns.add_child(_barracks_ranged_btn)
 
-	_barracks_heavy_btn = _make_thumb_button("Train Heavy", Vector2(126, 44), Color("3e7343"))
+	_barracks_heavy_btn = _make_thumb_button("Train Heavy", Vector2(114, 40), Color("3e7343"))
 	_barracks_heavy_btn.visible = false
 	_barracks_heavy_btn.pressed.connect(func() -> void:
 		if _civ_ref != null:
@@ -1888,6 +1992,21 @@ func _build_ui() -> void:
 				train_unit_role_requested.emit("wood_shield")
 	)
 	bar_btns.add_child(_barracks_heavy_btn)
+
+	for s_spec in [
+		{ "role": "torchbearer", "col": Color("b55928") },
+		{ "role": "shaman", "col": Color("3b7a75") },
+		{ "role": "dog", "col": Color("7d5b3e") },
+		{ "role": "horseman", "col": Color("284b63") },
+		{ "role": "chariot", "col": Color("8a5a3b") },
+		{ "role": "wagon", "col": Color("576069") },
+	]:
+		var sr: String = str(s_spec["role"])
+		var sbtn := _make_thumb_button(sr.capitalize(), Vector2(112, 40), s_spec["col"])
+		sbtn.visible = false
+		sbtn.pressed.connect(func() -> void: train_unit_role_requested.emit(sr))
+		bar_btns.add_child(sbtn)
+		_barracks_special_btns[sr] = sbtn
 
 	# Contextual Resource / Landmark Info Panel (visible ONLY when clicking a resource node)
 	_resource_info_panel = _make_panel(Color("1b2632"), Color("4fd1b5"))
@@ -2019,6 +2138,63 @@ func _build_ui() -> void:
 	var upd_later_btn := _make_thumb_button("Later", Vector2(78, 42), Color("576069"))
 	upd_later_btn.pressed.connect(func() -> void: _update_modal.visible = false)
 	upd_btns.add_child(upd_later_btn)
+
+	# --- MINIMAL TEXT-ONLY DISCOVERY BANNER ([Citizen Name] discovered [Invention]) ---
+	_discovery_banner = _make_panel(Color("141013"), Color("ffdf73"))
+	_discovery_banner.visible = false
+	_discovery_banner.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_discovery_banner.anchor_left = 0.25
+	_discovery_banner.anchor_right = 0.75
+	_discovery_banner.anchor_top = 0.13
+	_discovery_banner.anchor_bottom = 0.13
+	_discovery_banner.offset_left = 0.0
+	_discovery_banner.offset_right = 0.0
+	_discovery_banner.offset_top = 0.0
+	_discovery_banner.offset_bottom = 34.0
+	add_child(_discovery_banner)
+
+	_discovery_title_label = _make_label("", Color("ffdf73"), 14)
+	_discovery_title_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_discovery_title_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	_discovery_title_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_discovery_title_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_discovery_title_label.clip_text = true
+	_discovery_title_label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	_discovery_banner.add_child(_discovery_title_label)
+
+
+func show_eureka_banner(tech_id: String, citizen_name: String, _trigger_desc: String = "") -> void:
+	if _discovery_banner == null:
+		return
+	var tdef: Dictionary = EraCatalog.get_tech_def(tech_id)
+	var is_idea: bool = EraCatalog.is_idea(tech_id)
+	var accent: Color = Color("e68cf7") if is_idea else Color("ffdf73")
+	var sb: StyleBoxFlat = _discovery_banner.get_theme_stylebox("panel") as StyleBoxFlat
+	if sb != null:
+		sb.border_color = accent
+	_discovery_tech_id = tech_id
+	var who: String = citizen_name if not citizen_name.is_empty() else "A citizen"
+	_discovery_title_label.text = "%s discovered %s" % [who, str(tdef.get("name", tech_id))]
+	_discovery_title_label.add_theme_color_override("font_color", accent)
+	_discovery_banner.modulate.a = 1.0
+	_discovery_banner.visible = true
+	_discovery_banner_timer = 5.0
+
+
+func show_invention_complete_banner(tech_id: String) -> void:
+	if _discovery_banner == null:
+		return
+	var tdef: Dictionary = EraCatalog.get_tech_def(tech_id)
+	var accent: Color = Color("a3c95b")
+	var sb: StyleBoxFlat = _discovery_banner.get_theme_stylebox("panel") as StyleBoxFlat
+	if sb != null:
+		sb.border_color = accent
+	_discovery_tech_id = tech_id
+	_discovery_title_label.text = "%s researched!" % str(tdef.get("name", tech_id))
+	_discovery_title_label.add_theme_color_override("font_color", accent)
+	_discovery_banner.modulate.a = 1.0
+	_discovery_banner.visible = true
+	_discovery_banner_timer = 4.5
 
 
 func show_update_available_modal(latest_version: String, release_notes: String, apk_url: String, release_url: String) -> void:
