@@ -11,6 +11,7 @@ const CITIZEN_SCENE: PackedScene = preload("res://scenes/entities/Citizen.tscn")
 const BUILDING_SCENE: PackedScene = preload("res://scenes/entities/Building.tscn")
 const GAME_HUD_SCENE: PackedScene = preload("res://scenes/ui/GameHUD.tscn")
 const AppUpdaterScript = preload("res://scripts/core/app_updater.gd")
+const SimWorkerPoolScript = preload("res://scripts/core/sim_worker_pool.gd")
 
 @export var player_starting_citizens: int = 4
 @export var rival_starting_citizens: int = 4
@@ -25,6 +26,7 @@ var hud: GameHUD
 var autosave_lifecycle: AutosaveLifecycle
 var gemini_commander: GeminiCommander
 var app_updater: AppUpdaterScript
+var sim_worker_pool: SimWorkerPoolScript = SimWorkerPoolScript.new()
 
 var player_civ: Civilization
 var all_civs: Array = []
@@ -153,10 +155,18 @@ func _ready() -> void:
 
 
 func _process(delta: float) -> void:
+	# Multi-core spatial enemy scanning (WorkerThreadPool across all CPU cores at 4 Hz)
+	if sim_worker_pool != null:
+		sim_worker_pool.tick_enemy_scans(delta, all_civs, world_map)
+
+	# Centralized civilization & citizen tick loop (avoids 500+ separate Godot C++ _process dispatches)
 	for civ_var in all_civs:
 		var civ: Civilization = civ_var
 		if civ != null:
 			civ.tick_civilization(delta)
+			for c_var in civ.citizens:
+				if is_instance_valid(c_var):
+					(c_var as Citizen).tick_citizen(delta)
 
 	# Stagger rival CivTacticalAI ticks (~1 Hz per rival civ)
 	if not rival_ais.is_empty():
@@ -279,6 +289,7 @@ func start_new_island(seed_val: int) -> void:
 	_spawn_ancient_shrines(3)
 	_spawn_ancient_ruins(6)
 	_spawn_wild_animals(12)
+	world_map.wild_animals_ref = wild_animals
 	if fog_of_war != null:
 		fog_of_war.setup(world_map, player_civ, all_civs, ancient_ruins, wild_animals)
 
@@ -354,6 +365,8 @@ func spawn_unit_at_world(civ: Civilization, role: String, target_world: Vector2)
 	world_map.entity_layer.add_child(citizen)
 
 	var tex_dict: Dictionary = _unit_textures.get(role, _unit_textures["worker"])
+	citizen.managed_by_game_manager = true
+	citizen.set_process(false)
 	citizen.setup(cid, civ, world_map, world_map.cell_to_world(cell), tex_dict, projectile_pool, all_civs, role)
 	civ.citizens.append(citizen)
 	civ.stockpiles_changed.emit(civ)

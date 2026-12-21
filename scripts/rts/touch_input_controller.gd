@@ -90,10 +90,24 @@ var _pan_velocity: Vector2 = Vector2.ZERO
 ## Animated command rings: { "pos": Vector2, "color": Color, "age": float, "duration": float }
 var _command_rings: Array[Dictionary] = []
 
+## Clean ground-level path overlay (z_index = -2, strictly below all units & above terrain/farms)
+const GROUP_PATH_THRESHOLD: int = 5
+var _path_overlay: Node2D
+var _group_path_pts: PackedVector2Array = PackedVector2Array()
+var _group_formation_dots: PackedVector2Array = PackedVector2Array()
+var _group_path_progress: float = 0.0
+var _path_overlay_timer: float = 0.0
+
 
 func _ready() -> void:
 	process_mode = Node.PROCESS_MODE_ALWAYS
 	z_index = 50
+	_path_overlay = Node2D.new()
+	_path_overlay.name = "PathOverlay"
+	_path_overlay.z_as_relative = false
+	_path_overlay.z_index = -2
+	_path_overlay.draw.connect(_draw_path_overlay)
+	add_child(_path_overlay)
 
 
 func setup(p_camera: Camera2D, p_world: WorldMap, p_civ: Civilization, p_all_civs: Array = [], p_place_cb: Callable = Callable(), p_spell_cb: Callable = Callable(), p_miracle_cb: Callable = Callable(), p_shrines: Array = [], p_ruins: Array = [], p_animals: Array = []) -> void:
@@ -168,6 +182,31 @@ func _process(delta: float) -> void:
 		queue_redraw()
 	elif _touch_box_active or _two_finger_box_active or _mouse_box_active or not placement_building_id.is_empty() or not active_spell_id.is_empty():
 		queue_redraw()
+
+	if not selected_citizens.is_empty() and _path_overlay != null:
+		_path_overlay_timer += delta
+		if _path_overlay_timer >= 0.05:
+			_path_overlay_timer = 0.0
+			var is_squad: bool = selected_citizens.size() > GROUP_PATH_THRESHOLD
+			var any_moving: bool = false
+			for c_var in selected_citizens:
+				if is_instance_valid(c_var):
+					var uc: Citizen = c_var
+					if is_squad:
+						if uc.control_mode == Citizen.ControlMode.MANUAL and uc.manual_order_type == "move" and uc.state == Citizen.State.MOVING and uc.path_index < uc.current_path.size():
+							any_moving = true
+							break
+					else:
+						if (uc.state == Citizen.State.MOVING or uc.state == Citizen.State.DELIVERING) and uc.path_index < uc.current_path.size():
+							any_moving = true
+							break
+			if any_moving:
+				_path_overlay.queue_redraw()
+			elif not _group_path_pts.is_empty() or not is_squad:
+				_group_path_pts = PackedVector2Array()
+				_group_formation_dots = PackedVector2Array()
+				_group_path_progress = 0.0
+				_path_overlay.queue_redraw()
 
 
 func _input(event: InputEvent) -> void:
@@ -785,13 +824,97 @@ func dispatch_context_order_at_world(world_pos: Vector2, reset_path: bool = fals
 		return ""
 
 	var form_cells: Array[Vector2i] = _find_formation_cells(walkable_center, selected_citizens.size())
+	var shared_backbone := PackedVector2Array()
+	var backbone_origin := Vector2.ZERO
+	var unit_starts: Array[Vector2] = []
+	unit_starts.resize(selected_citizens.size())
+	for i in range(selected_citizens.size()):
+		var uc: Citizen = selected_citizens[i]
+		var u_start: Vector2 = uc.global_position
+		if not reset_path and uc.control_mode == Citizen.ControlMode.MANUAL and uc.manual_order_type == "move" and uc.state == Citizen.State.MOVING and uc.path_index < uc.current_path.size():
+			u_start = uc.current_path[uc.current_path.size() - 1]
+		unit_starts[i] = u_start
+		backbone_origin += u_start
+
+	if selected_citizens.size() > 4:
+		backbone_origin /= float(selected_citizens.size())
+		shared_backbone = world_map.find_world_path(backbone_origin, walkable_center)
+
+	# Assign each unit to its nearest available formation cell so paths run parallel instead of crossing
+	var assigned_dests: Array[Vector2i] = []
+	assigned_dests.resize(selected_citizens.size())
+	var used_slots: Array[bool] = []
+	used_slots.resize(form_cells.size())
+	used_slots.fill(false)
+	for i in range(selected_citizens.size()):
+		var u_pos: Vector2 = unit_starts[i]
+		var best_slot: int = -1
+		var best_d_sq: float = INF
+		for s in range(form_cells.size()):
+			if used_slots[s]:
+				continue
+			var d_sq: float = u_pos.distance_squared_to(world_map.cell_to_world(form_cells[s]))
+			if d_sq < best_d_sq:
+				best_d_sq = d_sq
+				best_slot = s
+		if best_slot >= 0:
+			used_slots[best_slot] = true
+			assigned_dests[i] = form_cells[best_slot]
+		else:
+			assigned_dests[i] = form_cells[mini(i, form_cells.size() - 1)]
+
+	var center_w: Vector2 = world_map.cell_to_world(walkable_center)
 	for i in range(selected_citizens.size()):
 		var c: Citizen = selected_citizens[i]
-		var dest: Vector2i = form_cells[mini(i, form_cells.size() - 1)]
+		var dest: Vector2i = assigned_dests[i]
+		var dest_w: Vector2 = world_map.cell_to_world(dest)
+		var pre_pts := PackedVector2Array()
+		if not shared_backbone.is_empty() and unit_starts[i].distance_squared_to(backbone_origin) <= 16384.0:
+			# Skip index 0 (the group centroid) so units never funnel inward into a starburst!
+			# Offset intermediate obstacle-avoidance corners by this unit's formation offset when walkable.
+			var form_offset: Vector2 = dest_w - center_w
+			for k in range(1, shared_backbone.size() - 1):
+				var shifted: Vector2 = shared_backbone[k] + form_offset
+				var shifted_c: Vector2i = world_map.world_to_cell(shifted)
+				if world_map.is_in_bounds(shifted_c) and world_map.is_walkable(shifted_c):
+					pre_pts.append(shifted)
+				else:
+					pre_pts.append(shared_backbone[k])
+			pre_pts.append(dest_w)
 		if reset_path:
-			c.issue_move_order(dest)
+			c.issue_move_order(dest, pre_pts)
 		else:
-			c.append_move_waypoint(dest)
+			c.append_move_waypoint(dest, pre_pts)
+	# Update clean single group march line when > GROUP_PATH_THRESHOLD units are selected
+	if selected_citizens.size() > GROUP_PATH_THRESHOLD:
+		var seg := PackedVector2Array()
+		if not shared_backbone.is_empty():
+			for p in shared_backbone:
+				seg.append(p)
+		else:
+			seg.append(backbone_origin)
+			seg.append(center_w)
+		if reset_path or _group_path_pts.is_empty():
+			_group_path_pts = _orthogonalize_polyline(seg)
+			_group_path_progress = 0.0
+		else:
+			var combined: PackedVector2Array = _group_path_pts.duplicate()
+			var start_i: int = 1 if (seg.size() > 1 and combined[combined.size() - 1].distance_squared_to(seg[0]) < 64.0) else 0
+			for k in range(start_i, seg.size()):
+				combined.append(seg[k])
+			_group_path_pts = _orthogonalize_polyline(combined)
+		_group_formation_dots = PackedVector2Array()
+		for d_cell in assigned_dests:
+			_group_formation_dots.append(world_map.cell_to_world(d_cell))
+		if _path_overlay != null:
+			_path_overlay.queue_redraw()
+	else:
+		_group_path_pts = PackedVector2Array()
+		_group_formation_dots = PackedVector2Array()
+		_group_path_progress = 0.0
+		if _path_overlay != null:
+			_path_overlay.queue_redraw()
+
 	_spawn_command_ring(world_map.cell_to_world(walkable_center), Color("ffdf73") if reset_path else Color("4fd1b5"))
 	selection_changed.emit(selected_citizens)
 	return "move"
@@ -800,12 +923,20 @@ func dispatch_context_order_at_world(world_pos: Vector2, reset_path: bool = fals
 func set_selected_citizens(list: Array) -> void:
 	for old_c in selected_citizens:
 		if is_instance_valid(old_c):
+			old_c.show_individual_path = true
 			old_c.set_selected(false)
 	selected_citizens.clear()
+	_group_path_pts = PackedVector2Array()
+	_group_formation_dots = PackedVector2Array()
+	_group_path_progress = 0.0
 	for c in list:
 		if is_instance_valid(c):
 			c.set_selected(true)
 			selected_citizens.append(c)
+	_sync_individual_path_visibility()
+	if _path_overlay != null:
+		_path_overlay.queue_redraw()
+	queue_redraw()
 	selection_changed.emit(selected_citizens)
 
 
@@ -815,7 +946,21 @@ func add_selected_citizens(list: Array) -> void:
 		if is_instance_valid(c) and not selected_citizens.has(c):
 			c.set_selected(true)
 			selected_citizens.append(c)
+	_sync_individual_path_visibility()
+	if _path_overlay != null:
+		_path_overlay.queue_redraw()
+	queue_redraw()
 	selection_changed.emit(selected_citizens)
+
+
+func _sync_individual_path_visibility() -> void:
+	var show_ind: bool = selected_citizens.size() <= GROUP_PATH_THRESHOLD
+	for c_var in selected_citizens:
+		if is_instance_valid(c_var):
+			var uc: Citizen = c_var
+			if uc.show_individual_path != show_ind:
+				uc.show_individual_path = show_ind
+				uc.queue_redraw()
 
 
 func select_all_citizens() -> void:
@@ -1058,7 +1203,7 @@ func _find_formation_cells(center: Vector2i, count: int) -> Array[Vector2i]:
 	if world_map.is_walkable(center):
 		result.append(center)
 	var radius: int = 1
-	while result.size() < count and radius <= 5:
+	while result.size() < count and radius <= 12:
 		for dy in range(-radius, radius + 1):
 			for dx in range(-radius, radius + 1):
 				if abs(dx) != radius and abs(dy) != radius:
@@ -1160,3 +1305,198 @@ func _draw() -> void:
 		var rad: float = lerpf(10.0, 3.0, t)
 		var fade_col := Color(col.r, col.g, col.b, 1.0 - t * 0.85)
 		draw_rect(Rect2(pos - Vector2(rad, rad), Vector2(rad * 2.0, rad * 2.0)), fade_col, false, 1.5)
+
+
+func _draw_path_overlay() -> void:
+	if _path_overlay == null or selected_citizens.is_empty():
+		return
+
+	var outline_col := Color(0.08, 0.06, 0.09, 0.42)
+
+	# Small groups (1-5 units): draw clean grid-aligned individual outlined paths underneath all units
+	if selected_citizens.size() <= GROUP_PATH_THRESHOLD:
+		for c_var in selected_citizens:
+			if not is_instance_valid(c_var):
+				continue
+			var uc: Citizen = c_var
+			if uc.path_index >= uc.current_path.size():
+				continue
+			var pts := PackedVector2Array()
+			var start_g: Vector2 = _snap_to_grid_center(uc.global_position)
+			var first_wp: Vector2 = _snap_to_grid_center(uc.current_path[uc.path_index])
+			var lead: PackedVector2Array = _build_grid_elbow(start_g, first_wp, absf(first_wp.x - start_g.x) >= absf(first_wp.y - start_g.y))
+			for p in lead:
+				pts.append(p)
+			for i in range(uc.path_index + 1, uc.current_path.size()):
+				var wp: Vector2 = _snap_to_grid_center(uc.current_path[i])
+				var prev: Vector2 = pts[pts.size() - 1]
+				if absf(wp.x - prev.x) >= 1.0 and absf(wp.y - prev.y) >= 1.0:
+					pts.append(Vector2(wp.x, prev.y))
+				pts.append(wp)
+			if pts.size() >= 2:
+				var ind_col: Color = Color("ffdf73", 0.55) if uc.control_mode == Citizen.ControlMode.MANUAL else Color("6bb8c9", 0.52)
+				_path_overlay.draw_polyline(pts, outline_col, 3.0, false)
+				_path_overlay.draw_polyline(pts, ind_col, 1.5, false)
+				var ind_dest: Vector2 = pts[pts.size() - 1]
+				_path_overlay.draw_rect(Rect2(ind_dest - Vector2(2.5, 2.5), Vector2(5.0, 5.0)), outline_col, true)
+				_path_overlay.draw_rect(Rect2(ind_dest - Vector2(1.5, 1.5), Vector2(3.0, 3.0)), ind_col, true)
+		return
+
+	# Large squads (6+ units): grid-aligned unit feeder lines merge into 1 advancing orthogonal squad trunk line
+	if _group_path_pts.size() < 2:
+		return
+
+	var total_len: float = _polyline_total_length(_group_path_pts)
+	if total_len < 1.0:
+		return
+
+	var moving_units: Array[Citizen] = []
+	var proj_sum: float = 0.0
+	var min_w: float = maxf(0.0, _group_path_progress - 24.0)
+	var max_w: float = _group_path_progress + 96.0
+	for c_var in selected_citizens:
+		if is_instance_valid(c_var):
+			var uc: Citizen = c_var
+			if uc.control_mode == Citizen.ControlMode.MANUAL and uc.manual_order_type == "move" and uc.state == Citizen.State.MOVING and uc.path_index < uc.current_path.size():
+				var u_p: float = _project_point_on_polyline(uc.global_position, _group_path_pts, min_w, max_w)
+				moving_units.append(uc)
+				proj_sum += u_p
+
+	if moving_units.is_empty():
+		_group_path_pts = PackedVector2Array()
+		_group_formation_dots = PackedVector2Array()
+		_group_path_progress = 0.0
+		return
+
+	# Advance progress monotonically within local window so multi-turn paths never jump ahead or wiggle
+	var avg_proj: float = proj_sum / float(moving_units.size())
+	_group_path_progress = maxf(_group_path_progress, clampf(avg_proj, 0.0, total_len))
+
+	# Once the squad reaches the destination, clear the path cleanly
+	if _group_path_progress >= total_len - 12.0:
+		_group_path_pts = PackedVector2Array()
+		_group_formation_dots = PackedVector2Array()
+		_group_path_progress = 0.0
+		return
+
+	# Slice exact remaining orthogonal trunk starting just ahead of the squad (never snaps off-axis!)
+	var merge_dist: float = minf(_group_path_progress + 14.0, total_len)
+	var trunk: PackedVector2Array = _slice_polyline_from(_group_path_pts, merge_dist)
+	if trunk.size() < 2:
+		return
+
+	# Crisp outlined orthogonal squad trunk line from squad front to final destination
+	var path_col := Color("ffdf73", 0.58)
+	_path_overlay.draw_polyline(trunk, outline_col, 4.0, false)
+	_path_overlay.draw_polyline(trunk, path_col, 2.0, false)
+
+	# Subtle destination formation pips
+	var pip_col := Color("ffdf73", 0.30)
+	for dot in _group_formation_dots:
+		_path_overlay.draw_rect(Rect2(dot - Vector2(1.5, 1.5), Vector2(3.0, 3.0)), pip_col, true)
+
+	# Crisp destination marker at the end of the squad path
+	var dest: Vector2 = _group_path_pts[_group_path_pts.size() - 1]
+	_path_overlay.draw_rect(Rect2(dest - Vector2(3.5, 3.5), Vector2(7.0, 7.0)), Color(0.08, 0.06, 0.09, 0.55), true)
+	_path_overlay.draw_rect(Rect2(dest - Vector2(2.0, 2.0), Vector2(4.0, 4.0)), Color("ffdf73", 0.72), true)
+
+
+func _orthogonalize_polyline(pts: PackedVector2Array) -> PackedVector2Array:
+	var out := PackedVector2Array()
+	if pts.is_empty():
+		return out
+	out.append(_snap_to_grid_center(pts[0]))
+	for i in range(1, pts.size()):
+		var next_p: Vector2 = _snap_to_grid_center(pts[i])
+		var prev_p: Vector2 = out[out.size() - 1]
+		if prev_p.distance_squared_to(next_p) < 1.0:
+			continue
+		if absf(next_p.x - prev_p.x) >= 1.0 and absf(next_p.y - prev_p.y) >= 1.0:
+			out.append(Vector2(next_p.x, prev_p.y))
+		out.append(next_p)
+	return out
+
+
+func _snap_to_grid_center(pos: Vector2) -> Vector2:
+	var ts: float = float(WorldMap.TILE_SIZE)
+	return Vector2(floorf(pos.x / ts) * ts + ts * 0.5, floorf(pos.y / ts) * ts + ts * 0.5)
+
+
+func _build_grid_elbow(from_pos: Vector2, to_pos: Vector2, horiz_first: bool) -> PackedVector2Array:
+	var out := PackedVector2Array()
+	out.append(from_pos)
+	if absf(from_pos.x - to_pos.x) >= 1.0 and absf(from_pos.y - to_pos.y) >= 1.0:
+		if horiz_first:
+			out.append(Vector2(to_pos.x, from_pos.y))
+		else:
+			out.append(Vector2(from_pos.x, to_pos.y))
+	out.append(to_pos)
+	return out
+
+
+func _polyline_total_length(pts: PackedVector2Array) -> float:
+	var total: float = 0.0
+	for i in range(pts.size() - 1):
+		total += pts[i].distance_to(pts[i + 1])
+	return total
+
+
+func _project_point_on_polyline(pt: Vector2, pts: PackedVector2Array, min_along: float = 0.0, max_along: float = INF) -> float:
+	var best_d_sq: float = INF
+	var best_along: float = min_along
+	var accum: float = 0.0
+	for i in range(pts.size() - 1):
+		var a: Vector2 = pts[i]
+		var b: Vector2 = pts[i + 1]
+		var ab: Vector2 = b - a
+		var len_sq: float = ab.length_squared()
+		var seg_len: float = sqrt(len_sq)
+		var seg_end: float = accum + seg_len
+		if seg_end >= min_along and accum <= max_along:
+			var t_min: float = clampf((min_along - accum) / maxf(0.0001, seg_len), 0.0, 1.0)
+			var t_max: float = clampf((max_along - accum) / maxf(0.0001, seg_len), 0.0, 1.0) if max_along < INF else 1.0
+			var t: float = clampf((pt - a).dot(ab) / len_sq, t_min, t_max) if len_sq > 0.0001 else t_min
+			var proj: Vector2 = a + ab * t
+			var d_sq: float = pt.distance_squared_to(proj)
+			if d_sq < best_d_sq:
+				best_d_sq = d_sq
+				best_along = accum + seg_len * t
+		accum = seg_end
+	return best_along
+
+
+func _sample_polyline_at(pts: PackedVector2Array, dist_along: float) -> Vector2:
+	if pts.is_empty():
+		return Vector2.ZERO
+	if pts.size() == 1 or dist_along <= 0.0:
+		return pts[0]
+	var accum: float = 0.0
+	for i in range(pts.size() - 1):
+		var a: Vector2 = pts[i]
+		var b: Vector2 = pts[i + 1]
+		var seg_len: float = a.distance_to(b)
+		if accum + seg_len >= dist_along:
+			var t: float = clampf((dist_along - accum) / maxf(0.0001, seg_len), 0.0, 1.0)
+			return a.lerp(b, t)
+		accum += seg_len
+	return pts[pts.size() - 1]
+
+
+func _slice_polyline_from(pts: PackedVector2Array, start_dist: float) -> PackedVector2Array:
+	var out := PackedVector2Array()
+	if pts.size() < 2:
+		return pts
+	var accum: float = 0.0
+	for i in range(pts.size() - 1):
+		var a: Vector2 = pts[i]
+		var b: Vector2 = pts[i + 1]
+		var seg_len: float = a.distance_to(b)
+		if accum + seg_len >= start_dist:
+			var local_t: float = clampf((start_dist - accum) / maxf(0.0001, seg_len), 0.0, 1.0)
+			out.append(a.lerp(b, local_t))
+			for j in range(i + 1, pts.size()):
+				out.append(pts[j])
+			return out
+		accum += seg_len
+	out.append(pts[pts.size() - 1])
+	return out

@@ -61,6 +61,7 @@ var carry_capacity: int = 5
 var control_mode: ControlMode = ControlMode.AUTO
 var state: State = State.IDLE
 var is_selected: bool = false
+var show_individual_path: bool = true
 
 var current_path: PackedVector2Array = PackedVector2Array()
 var path_index: int = 0
@@ -79,6 +80,16 @@ var manual_resource_key: String = ""
 var manual_hold_timer: float = 0.0
 
 var _ai_timer: float = 0.0
+var _redraw_timer: float = 0.0
+var _occupied_cell: Vector2i = Vector2i(-1, -1)
+var _cached_terrain_cell: Vector2i = Vector2i(-999, -999)
+var _cached_terrain_mult: float = 1.0
+var _cached_speed_mult: float = 1.0
+var _cached_end_factor: float = 0.78
+var managed_by_game_manager: bool = false
+var cached_nearest_enemy: Node2D = null
+var cached_nearest_enemy_dist_sq: float = INF
+var _last_weapon_facing: float = 0.0
 var _action_timer: float = 0.0
 var _attack_timer: float = 0.0
 var _heal_aura_timer: float = 0.0
@@ -93,6 +104,7 @@ var _hit_knock_offset: Vector2 = Vector2.ZERO
 var _anim_phase: float = 0.0
 var _sprite: Sprite2D
 var _shader_mat: ShaderMaterial
+static var _shared_role_materials: Dictionary = {}
 var _weapon_pivot: Node2D
 var _weapon_sprite: Sprite2D
 var _offhand_pivot: Node2D
@@ -181,16 +193,40 @@ func setup(
 		_tool_pivot.add_child(_tool_sprite)
 
 	_sprite.offset = Vector2(0, -6)
-	_shader_mat = ShaderMaterial.new()
-	_shader_mat.shader = TEAM_SHADER
-	_shader_mat.set_shader_parameter("team_color", civ.banner_color)
-	_sprite.material = _shader_mat
 
 	_magic_rng.seed = int(citizen_id * 9973 + 1337)
+	_ai_timer = float(citizen_id % 11) * 0.03 # Stagger AI ticks across frames for smooth 100+ unit FPS
+	_redraw_timer = float(citizen_id % 7) * 0.022
 	var name_idx: int = abs(int(citizen_id * 7 + (civ.civ_id.hash() if civ != null else 0))) % CITIZEN_NAMES.size()
 	citizen_name = CITIZEN_NAMES[name_idx]
 	init_magic_profile()
 	apply_role(p_role, textures)
+	if world_map != null:
+		var start_c: Vector2i = world_map.world_to_cell(global_position)
+		var free_c: Vector2i = world_map.find_nearest_free_unit_cell(start_c, self, 5)
+		if free_c.x >= 0:
+			global_position = world_map.cell_to_world(free_c)
+			world_map.claim_unit_cell(self, free_c, _occupied_cell)
+			_occupied_cell = free_c
+
+
+func _exit_tree() -> void:
+	if world_map != null and _occupied_cell.x >= 0:
+		world_map.release_unit_cell(self, _occupied_cell)
+		_occupied_cell = Vector2i(-1, -1)
+
+
+static func _get_shared_role_material(team_color: Color, role_id: String, mask_tex: Texture2D) -> ShaderMaterial:
+	var key: String = "%s_%s" % [team_color.to_html(false), role_id]
+	if _shared_role_materials.has(key):
+		return _shared_role_materials[key]
+	var mat := ShaderMaterial.new()
+	mat.shader = TEAM_SHADER
+	mat.set_shader_parameter("team_color", team_color)
+	mat.set_shader_parameter("mask_tex", mask_tex)
+	mat.set_shader_parameter("has_mask", mask_tex != null)
+	_shared_role_materials[key] = mat
+	return mat
 
 
 func apply_role(new_role: String, textures: Dictionary) -> void:
@@ -199,9 +235,9 @@ func apply_role(new_role: String, textures: Dictionary) -> void:
 	var mask_tex: Texture2D = textures["mask"]
 	if _sprite != null:
 		_sprite.texture = base_tex
-	if _shader_mat != null:
-		_shader_mat.set_shader_parameter("mask_tex", mask_tex)
-		_shader_mat.set_shader_parameter("has_mask", mask_tex != null)
+		var team_col: Color = civ.banner_color if civ != null else Color.WHITE
+		_shader_mat = _get_shared_role_material(team_col, new_role, mask_tex)
+		_sprite.material = _shader_mat
 
 	var weapon_tex: Texture2D = textures.get("weapon", null)
 	var offhand_tex: Texture2D = textures.get("offhand", null)
@@ -453,6 +489,11 @@ func refresh_stats_from_civ(refill_hp: bool = false) -> void:
 
 
 func _process(delta: float) -> void:
+	if not managed_by_game_manager:
+		tick_citizen(delta)
+
+
+func tick_citizen(delta: float) -> void:
 	if world_map == null or civ == null:
 		return
 
@@ -465,7 +506,8 @@ func _process(delta: float) -> void:
 				_hit_knock_offset = Vector2.ZERO
 			_sprite.offset = Vector2(0, -6) + _hit_knock_offset
 
-	_attack_timer = maxf(0.0, _attack_timer - delta)
+	if _attack_timer > 0.0:
+		_attack_timer = maxf(0.0, _attack_timer - delta)
 	if inspired_timer > 0.0:
 		inspired_timer = maxf(0.0, inspired_timer - delta)
 	if slow_timer > 0.0:
@@ -477,40 +519,109 @@ func _process(delta: float) -> void:
 			_sprite.position = Vector2(sin(_anim_phase * 2.5) * 1.4, 0.0)
 		queue_redraw()
 		return
+
+	match state:
+		State.MOVING, State.DELIVERING:
+			_step_movement(delta)
+			_anim_phase += delta * 12.0
+			if _sprite != null:
+				_sprite.position = Vector2(0.0, -absf(sin(_anim_phase)) * 1.5)
+			if _tool_sprite != null and _tool_sprite.visible:
+				_tool_sprite.visible = false
+		State.HARVESTING:
+			_action_timer += delta
+			_anim_phase += delta * 10.0
+			if _sprite != null:
+				_sprite.position = Vector2(sin(_anim_phase) * 1.2, 0.0)
+			_update_work_tool_visual()
+			if _action_timer >= 0.85:
+				_action_timer = 0.0
+				_perform_harvest_tick()
+		State.BUILDING:
+			_action_timer += delta
+			_anim_phase += delta * 11.0
+			if _sprite != null:
+				_sprite.position = Vector2(sin(_anim_phase) * 1.3, -absf(cos(_anim_phase)) * 0.8)
+			_update_work_tool_visual()
+			if _action_timer >= 0.75:
+				_action_timer = 0.0
+				_perform_build_tick()
+		State.CHANNELING:
+			_action_timer += delta
+			_anim_phase += delta * 5.0
+			if _sprite != null:
+				_sprite.position = Vector2(0.0, -absf(sin(_anim_phase)) * 1.2)
+			_update_work_tool_visual()
+			if _action_timer >= 2.0:
+				_action_timer = 0.0
+				_perform_channel_tick()
+		State.FIGHTING:
+			_step_fighting(delta)
+			if _tool_sprite != null and _tool_sprite.visible:
+				_tool_sprite.visible = false
+		_:
+			if _sprite != null and _sprite.position != Vector2.ZERO:
+				_sprite.position = Vector2.ZERO
+			if _tool_sprite != null and _tool_sprite.visible:
+				_tool_sprite.visible = false
+
+	_ai_timer += delta
+	if _ai_timer >= 0.35:
+		var slow_dt: float = _ai_timer
+		_ai_timer = 0.0
+		if not _tick_slow_systems(slow_dt):
+			return
+		_evaluate_ai_tick()
+
+	if _attack_anim_timer > 0.0 or _hit_flash_timer > 0.0:
+		_update_weapon_transform(delta)
+	elif _weapon_pivot != null:
+		var cur_face: float = -1.0 if (_sprite != null and _sprite.flip_h) else 1.0
+		if cur_face != _last_weapon_facing:
+			_last_weapon_facing = cur_face
+			_update_weapon_transform(0.0)
+
+
+func _tick_slow_systems(dt: float) -> bool:
 	if _spell_cast_timer > 0.0:
-		_spell_cast_timer = maxf(0.0, _spell_cast_timer - delta)
+		_spell_cast_timer = maxf(0.0, _spell_cast_timer - dt)
 	if _discovery_cooldown > 0.0:
-		_discovery_cooldown = maxf(0.0, _discovery_cooldown - delta)
+		_discovery_cooldown = maxf(0.0, _discovery_cooldown - dt)
+
+	if state == State.MOVING and civ != null:
+		_explore_eureka_timer += dt
+		if _explore_eureka_timer >= 4.5:
+			_explore_eureka_timer = 0.0
+			civ.record_eureka_action("explore_tile", self)
 
 	# Veteran mages idling near friendly novices occasionally pass down a spell
-	if state == State.IDLE and is_magic_capable() and known_spells.size() >= 2:
-		_passdown_timer += delta
+	if state == State.IDLE and max_personal_mana > 0.0 and known_spells.size() >= 2:
+		_passdown_timer += dt
 		if _passdown_timer >= 8.0:
 			_passdown_timer = 0.0
 			_try_pass_spell_to_nearby_novice()
 
-	# Stamina / Fatigue drain & recovery (mitigated by Endurance)
-	var end_factor: float = 1.0 - (get_stat("endurance") / 220.0)
+	# Stamina / Fatigue drain & recovery (mitigated by cached Endurance factor)
 	if state == State.HARVESTING or state == State.BUILDING or state == State.FIGHTING:
-		stamina = maxf(0.0, stamina - 2.6 * end_factor * delta)
+		stamina = maxf(0.0, stamina - 2.6 * _cached_end_factor * dt)
 	else:
-		stamina = minf(100.0, stamina + 5.5 * delta)
+		stamina = minf(100.0, stamina + 5.5 * dt)
 
-	# Language Idea: idle citizens chatting near Town Hall show tiny speech-bubble emotes
+	# Language Idea: idle citizens chatting near Town Hall show tiny speech-bubble emotes (redrawn at ~3 Hz, not 60 Hz)
 	if _chat_bubble_timer > 0.0:
-		_chat_bubble_timer = maxf(0.0, _chat_bubble_timer - delta)
+		_chat_bubble_timer = maxf(0.0, _chat_bubble_timer - dt)
 		queue_redraw()
 	elif state == State.IDLE and civ != null and civ.has_tech("language"):
-		_chat_check_timer += delta
+		_chat_check_timer += dt
 		if _chat_check_timer >= 3.2:
 			_chat_check_timer = 0.0
-			var near_hall: bool = global_position.distance_to(civ.get_drop_off_world_pos()) <= 96.0
+			var near_hall: bool = global_position.distance_squared_to(civ.get_drop_off_world_pos()) <= 9216.0
 			if near_hall and _magic_rng.randf() < 0.30:
 				_chat_bubble_timer = 2.6
 				queue_redraw()
 
-	# Indirect visual tells (no numbers): high-Faith idle shimmer & high-Magic crystal spark
-	_tell_timer += delta
+	# Indirect visual tells: high-Faith idle shimmer & high-Magic crystal spark
+	_tell_timer += dt
 	if _tell_timer >= 3.8:
 		_tell_timer = 0.0
 		if projectile_pool != null:
@@ -524,7 +635,7 @@ func _process(delta: float) -> void:
 	# Inherent personal mana regeneration & autonomous spellcasting for magic-capable citizens
 	if max_personal_mana > 0.0:
 		if personal_mana < max_personal_mana:
-			personal_mana = minf(max_personal_mana, personal_mana + mana_regen * delta)
+			personal_mana = minf(max_personal_mana, personal_mana + mana_regen * dt)
 		if _spell_cast_timer <= 0.0 and not known_spells.is_empty():
 			_try_auto_cast_spell()
 
@@ -535,89 +646,35 @@ func _process(delta: float) -> void:
 	else:
 		is_starving = (civ != null and civ.is_starving())
 		if is_starving:
-			hunger = maxf(0.0, hunger - 2.5 * delta)
+			hunger = maxf(0.0, hunger - 2.5 * dt)
 			var resolve_mitigation: float = 1.0 - (get_stat("resolve") / 160.0)
 			var fire_mit: float = 0.65 if (civ != null and civ.has_tech("controlled_fire")) else 1.0
-			hp -= 2.2 * clampf(resolve_mitigation, 0.35, 1.0) * fire_mit * delta
+			hp -= 2.2 * clampf(resolve_mitigation, 0.35, 1.0) * fire_mit * dt
 			queue_redraw()
 			if hp <= 0.0:
 				take_damage(999.0, null)
-				return
+				return false
 		else:
-			hunger = minf(100.0, hunger + 4.0 * delta)
+			hunger = minf(100.0, hunger + 4.0 * dt)
 			if hp < max_hp and state != State.FIGHTING:
-				hp = minf(max_hp, hp + 1.2 * delta)
+				hp = minf(max_hp, hp + 1.2 * dt)
 
 	# Priest passive healing aura + Faith Point devotion
 	if role == "priest":
-		_heal_aura_timer += delta
+		_heal_aura_timer += dt
 		if _heal_aura_timer >= 1.25:
 			_heal_aura_timer = 0.0
 			_perform_priest_heal_pulse()
-		_priest_fp_timer += delta
+		_priest_fp_timer += dt
 		if _priest_fp_timer >= 6.0:
 			_priest_fp_timer = 0.0
 			civ.add_faith_points(0.6, "priest_prayer")
 	elif role == "shaman":
-		_heal_aura_timer += delta
+		_heal_aura_timer += dt
 		if _heal_aura_timer >= 8.0:
 			_heal_aura_timer = 0.0
 			_perform_shaman_support_pulse()
-
-	match state:
-		State.MOVING, State.DELIVERING:
-			_step_movement(delta)
-			_anim_phase += delta * 12.0
-			if _sprite != null:
-				_sprite.position = Vector2(0.0, -absf(sin(_anim_phase)) * 1.5)
-			if state == State.MOVING and civ != null:
-				_explore_eureka_timer += delta
-				if _explore_eureka_timer >= 4.5:
-					_explore_eureka_timer = 0.0
-					civ.record_eureka_action("explore_tile", self)
-		State.HARVESTING:
-			_action_timer += delta
-			_anim_phase += delta * 10.0
-			if _sprite != null:
-				_sprite.position = Vector2(sin(_anim_phase) * 1.2, 0.0)
-			if _action_timer >= 0.85:
-				_action_timer = 0.0
-				_perform_harvest_tick()
-		State.BUILDING:
-			_action_timer += delta
-			_anim_phase += delta * 11.0
-			if _sprite != null:
-				_sprite.position = Vector2(sin(_anim_phase) * 1.3, -absf(cos(_anim_phase)) * 0.8)
-			if _action_timer >= 0.75:
-				_action_timer = 0.0
-				_perform_build_tick()
-		State.CHANNELING:
-			_action_timer += delta
-			_anim_phase += delta * 5.0
-			if _sprite != null:
-				_sprite.position = Vector2(0.0, -absf(sin(_anim_phase)) * 1.2)
-			if _action_timer >= 2.0:
-				_action_timer = 0.0
-				_perform_channel_tick()
-		State.FIGHTING:
-			_step_fighting(delta)
-		_:
-			if _sprite != null:
-				_sprite.position = Vector2.ZERO
-
-	# Manually positioned units hold formation indefinitely until released to Auto or given a new order.
-
-	_update_work_tool_visual()
-
-	_ai_timer += delta
-	if _ai_timer >= 0.12:
-		_ai_timer = 0.0
-		_evaluate_ai_tick()
-
-	_update_weapon_transform(delta)
-
-	if is_selected or hp < max_hp:
-		queue_redraw()
+	return true
 
 
 func trigger_attack_animation(aim_dir: Vector2) -> void:
@@ -713,13 +770,12 @@ func _step_movement(delta: float) -> void:
 	var next_pt: Vector2 = current_path[path_index]
 	var to_next: Vector2 = next_pt - global_position
 	var dist: float = to_next.length()
-	var spd_stat_mult: float = 0.86 + (get_stat("speed") / 340.0)
 	var fatigue_mult: float = 0.85 if stamina < 15.0 else 1.0
 	var starve_mult: float = 0.70 if is_starving else 1.0
-	var cargo_mult: float = get_cargo_speed_multiplier()
+	var cargo_mult: float = get_cargo_speed_multiplier() if carry_amount > 0 else 1.0
 	var terrain_mult: float = get_terrain_speed_multiplier()
 	var slow_mult: float = 0.55 if slow_timer > 0.0 else 1.0
-	var step: float = move_speed * spd_stat_mult * fatigue_mult * starve_mult * cargo_mult * terrain_mult * slow_mult * (1.25 if inspired_timer > 0.0 else 1.0) * delta
+	var step: float = move_speed * _cached_speed_mult * fatigue_mult * starve_mult * cargo_mult * terrain_mult * slow_mult * (1.25 if inspired_timer > 0.0 else 1.0) * delta
 
 	# Visible arcane trail when hauling Mana Crystals
 	if carry_amount > 0 and carry_type == "mana" and projectile_pool != null and _magic_rng.randf() < delta * 2.4:
@@ -734,7 +790,24 @@ func _step_movement(delta: float) -> void:
 		if path_index >= current_path.size():
 			_on_path_arrived()
 	else:
-		global_position += to_next.normalized() * step
+		var move_dir: Vector2 = to_next / maxf(0.001, dist)
+		var next_pos: Vector2 = global_position + move_dir * step
+		# O(1) tile-occupancy check: gently slide laterally around a blocker without oscillating backward
+		var next_cell: Vector2i = world_map.world_to_cell(next_pos)
+		if next_cell != _occupied_cell:
+			var blocker: Node2D = world_map.get_unit_at_cell(next_cell)
+			if blocker != null and blocker != self:
+				var side_sign: float = 1.0 if (citizen_id % 2 == 0) else -1.0
+				var lateral := Vector2(-move_dir.y, move_dir.x) * side_sign
+				var sidestep: Vector2 = next_pos + lateral * minf(step * 0.55, 2.0)
+				var side_cell: Vector2i = world_map.world_to_cell(sidestep)
+				if world_map.is_in_bounds(side_cell) and world_map.is_walkable(side_cell):
+					next_pos = sidestep
+					next_cell = side_cell
+		global_position = next_pos
+		if next_cell != _occupied_cell:
+			if world_map.claim_unit_cell(self, next_cell, _occupied_cell):
+				_occupied_cell = next_cell
 
 
 func _step_fighting(delta: float) -> void:
@@ -813,6 +886,20 @@ func _step_fighting(delta: float) -> void:
 func _on_path_arrived() -> void:
 	current_path = PackedVector2Array()
 	path_index = 0
+	if world_map != null:
+		var arr_cell: Vector2i = world_map.world_to_cell(global_position)
+		if not world_map.claim_unit_cell(self, arr_cell, _occupied_cell):
+			var free_c: Vector2i = world_map.find_nearest_free_unit_cell(arr_cell, self, 5)
+			if free_c.x >= 0:
+				global_position = world_map.cell_to_world(free_c)
+				world_map.claim_unit_cell(self, free_c, _occupied_cell)
+				_occupied_cell = free_c
+				if control_mode == ControlMode.MANUAL and manual_order_type == "move":
+					target_cell = free_c
+		else:
+			_occupied_cell = arr_cell
+	if is_selected:
+		queue_redraw()
 
 	if state == State.DELIVERING:
 		if carry_amount > 0 and not carry_type.is_empty():
@@ -1221,37 +1308,36 @@ func _release_claim() -> void:
 
 func _find_nearest_enemy(radius: float) -> Node2D:
 	var best: Node2D = null
-	var best_d: float = radius
-	for other_var in all_civs_ref:
-		var other_civ: Civilization = other_var
-		if other_civ == null or other_civ == civ:
-			continue
-		for c_var in other_civ.citizens:
-			if is_instance_valid(c_var) and c_var is Node2D:
-				var cn: Node2D = c_var
-				var d: float = global_position.distance_to(cn.global_position)
-				if cn.has_method("is_stealthed") and bool(cn.call("is_stealthed")):
-					var detect_r: float = 24.0 if (world_map != null and world_map.is_forest_cover(world_map.world_to_cell(cn.global_position))) else 34.0
-					if d > detect_r:
-						continue
-				if d <= best_d:
-					best_d = d
-					best = cn
-		if best == null:
+	var best_d_sq: float = radius * radius
+	var my_pos: Vector2 = global_position
+
+	# O(1) multi-core spatial-grid cache hit for enemy citizens (eliminates O(N^2) 500x500 loops!)
+	if is_instance_valid(cached_nearest_enemy):
+		var c_d_sq: float = my_pos.distance_squared_to(cached_nearest_enemy.global_position)
+		if c_d_sq <= best_d_sq:
+			best_d_sq = c_d_sq
+			best = cached_nearest_enemy
+
+	if best == null:
+		for other_var in all_civs_ref:
+			var other_civ: Civilization = other_var
+			if other_civ == null or other_civ == civ:
+				continue
 			for b_var in other_civ.buildings:
 				if is_instance_valid(b_var) and b_var is Node2D:
 					var bn: Node2D = b_var
-					var d: float = global_position.distance_to(bn.global_position)
-					if d <= best_d:
-						best_d = d
+					var d_sq: float = my_pos.distance_squared_to(bn.global_position)
+					if d_sq <= best_d_sq:
+						best_d_sq = d_sq
 						best = bn
-	if get_tree() != null:
-		for wa_var in get_tree().get_nodes_in_group("wild_animals"):
+
+	if world_map != null and not world_map.wild_animals_ref.is_empty():
+		for wa_var in world_map.wild_animals_ref:
 			if is_instance_valid(wa_var) and wa_var is Node2D:
 				var wn: Node2D = wa_var
-				var d: float = global_position.distance_to(wn.global_position)
-				if d <= best_d:
-					best_d = d
+				var d_sq: float = my_pos.distance_squared_to(wn.global_position)
+				if d_sq <= best_d_sq:
+					best_d_sq = d_sq
 					best = wn
 	return best
 
@@ -1308,7 +1394,7 @@ func take_damage(amount: float, attacker: Node2D) -> void:
 		queue_free()
 
 
-func issue_move_order(goal_cell: Vector2i) -> void:
+func issue_move_order(goal_cell: Vector2i, precomputed_pts: PackedVector2Array = PackedVector2Array()) -> void:
 	_release_claim()
 	target_building = null
 	combat_target = null
@@ -1318,20 +1404,27 @@ func issue_move_order(goal_cell: Vector2i) -> void:
 	assigned_resource_key = ""
 	target_cell = goal_cell
 	manual_hold_timer = 0.0
-	_path_to_cell(goal_cell, State.MOVING)
+	if not precomputed_pts.is_empty():
+		current_path = precomputed_pts
+		path_index = 0
+		if current_path.size() > 1 and global_position.distance_squared_to(current_path[0]) < 16.0:
+			path_index = 1
+		state = State.MOVING
+	else:
+		_path_to_cell(goal_cell, State.MOVING)
 	queue_redraw()
 
 
-func append_move_waypoint(goal_cell: Vector2i) -> void:
+func append_move_waypoint(goal_cell: Vector2i, precomputed_pts: PackedVector2Array = PackedVector2Array()) -> void:
 	# If not currently walking a manual move path, start a fresh path directly
 	if control_mode != ControlMode.MANUAL or manual_order_type != "move" or state != State.MOVING or path_index >= current_path.size():
-		issue_move_order(goal_cell)
+		issue_move_order(goal_cell, precomputed_pts)
 		return
 	var tail_world: Vector2 = current_path[current_path.size() - 1]
-	var extra_pts: PackedVector2Array = world_map.find_world_path(tail_world, goal_cell)
+	var extra_pts: PackedVector2Array = precomputed_pts if not precomputed_pts.is_empty() else world_map.find_world_path(tail_world, goal_cell)
 	if extra_pts.is_empty():
 		return
-	var start_i: int = 1 if (extra_pts.size() > 1 and tail_world.distance_to(extra_pts[0]) < 4.0) else 0
+	var start_i: int = 1 if (extra_pts.size() > 1 and tail_world.distance_squared_to(extra_pts[0]) < 16.0) else 0
 	for i in range(start_i, extra_pts.size()):
 		current_path.append(extra_pts[i])
 	target_cell = goal_cell
@@ -1469,25 +1562,7 @@ func get_status_text() -> String:
 
 
 func _draw() -> void:
-	# Outlined current movement path when unit is selected
-	if is_selected and path_index < current_path.size():
-		var pts := PackedVector2Array()
-		pts.append(Vector2.ZERO)
-		for i in range(path_index, current_path.size()):
-			pts.append(to_local(current_path[i]))
-		if pts.size() >= 2:
-			var path_col: Color = Color("ffdf73", 0.92) if control_mode == ControlMode.MANUAL else Color("6bb8c9", 0.90)
-			var outline_col := Color(0.08, 0.06, 0.09, 0.85)
-			draw_polyline(pts, outline_col, 3.5, false)
-			draw_polyline(pts, path_col, 1.5, false)
-			for j in range(1, pts.size() - 1):
-				draw_circle(pts[j], 2.0, outline_col)
-				draw_circle(pts[j], 1.1, path_col)
-			var dest: Vector2 = pts[pts.size() - 1]
-			draw_circle(dest, 3.2, outline_col)
-			draw_circle(dest, 2.0, path_col)
-
-	# Grounded layered elliptical contact shadow
+	# Grounded layered elliptical contact shadow (movement paths are rendered on TouchInputController's z=-2 ground overlay)
 	draw_set_transform(Vector2(0.0, 1.0), 0.0, Vector2(1.0, 0.45))
 	draw_circle(Vector2.ZERO, 5.5, Color(0.05, 0.05, 0.10, 0.22))
 	draw_circle(Vector2.ZERO, 3.8, Color(0.05, 0.05, 0.10, 0.36))
@@ -1524,7 +1599,7 @@ func _draw() -> void:
 
 	# Free-sample inventor gear: makeshift flickering torch (stone tools now render as animated work tools!)
 	if has_torch_sample:
-		var flick: float = 1.0 if int(Time.get_ticks_msec() / 160) % 2 == 0 else 0.0
+		var flick: float = 1.0 if floori(Time.get_ticks_msec() / 160.0) % 2 == 0 else 0.0
 		draw_rect(Rect2(-6, -7, 1, 5), Color("523324"), true)
 		draw_rect(Rect2(-7, -9 - flick * 0.5, 3, 2), Color("f07c38"), true)
 		draw_rect(Rect2(-6, -9 - flick, 1, 1), Color("ffdf73"), true)
@@ -1598,6 +1673,8 @@ func init_magic_profile(parent_a_innate: float = -1.0, parent_b_innate: float = 
 				break
 	innate_affinity = float(birth_stats.get("magic_aptitude", 20.0))
 	trained_affinity = 0.0
+	_cached_speed_mult = 0.86 + (float(stats.get("speed", 50.0)) / 340.0)
+	_cached_end_factor = 1.0 - (float(stats.get("endurance", 50.0)) / 220.0)
 	_sync_magic_capability()
 
 
@@ -1635,21 +1712,25 @@ func get_terrain_speed_multiplier() -> float:
 	if world_map == null:
 		return 1.0
 	var cell: Vector2i = world_map.world_to_cell(global_position)
+	if cell == _cached_terrain_cell:
+		return _cached_terrain_mult
+	_cached_terrain_cell = cell
 	# Paved Roads remove rough-terrain slowdowns and grant +25% speed
-	var b_at: Variant = world_map.get_building_at(cell) if world_map.has_method("get_building_at") else null
-	if is_instance_valid(b_at) and bool(b_at.get("is_constructed")) and str(b_at.get("building_id")) == "paved_road":
-		return 1.25
+	var b_at: Node2D = world_map.get_building_at_cell(cell)
+	if b_at != null and bool(b_at.get("is_constructed")) and str(b_at.get("building_id")) == "paved_road":
+		_cached_terrain_mult = 1.25
+		return _cached_terrain_mult
 	if not world_map.is_rough_terrain(cell):
-		return 1.0
+		_cached_terrain_mult = 1.0
+		return _cached_terrain_mult
 	if civ != null and world_map.get_terrain(cell) == WorldMap.TerrainType.MUD:
 		if civ.has_tech("controlled_fire"):
 			civ.record_story_eureka("mud_and_heat", self)
 		if carry_amount > 0 and (carry_type == "ore" or carry_type == "stone"):
 			civ.record_story_eureka("bogged_down", self)
 	var is_heavy: bool = (role == "stone_golem" or role == "catapult" or role == "cannon" or role == "tank" or role == "mech")
-	if is_heavy or carry_amount > 0:
-		return 0.70
-	return 0.88
+	_cached_terrain_mult = 0.70 if (is_heavy or carry_amount > 0) else 0.88
+	return _cached_terrain_mult
 
 
 func get_effective_attack_range(target_node: Node2D) -> float:
@@ -1996,9 +2077,14 @@ func _update_work_tool_visual() -> void:
 	if _tool_pivot == null or _tool_sprite == null:
 		return
 	var tool_type: String = _get_active_work_tool_type()
-	var tier: String = _get_work_tool_tier() if not tool_type.is_empty() else ""
-	if tool_type.is_empty() or tier.is_empty():
-		_tool_sprite.visible = false
+	if tool_type.is_empty():
+		if _tool_sprite.visible:
+			_tool_sprite.visible = false
+		return
+	var tier: String = _get_work_tool_tier()
+	if tier.is_empty():
+		if _tool_sprite.visible:
+			_tool_sprite.visible = false
 		return
 
 	var key: String = "%s_%s" % [tool_type, tier]

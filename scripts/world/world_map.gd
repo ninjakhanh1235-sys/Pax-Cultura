@@ -45,6 +45,10 @@ var terrain_grid: PackedByteArray = PackedByteArray()
 var resources: Dictionary = {}
 ## Dictionary[Vector2i, Node2D]: footprints of placed buildings
 var occupied_cells: Dictionary = {}
+## Dictionary[Vector2i, Node2D]: O(1) tile occupancy map preventing units from stacking on the same tile
+var unit_cells: Dictionary = {}
+## Lightweight reference to active WildAnimal nodes (avoids per-unit get_nodes_in_group allocations)
+var wild_animals_ref: Array = []
 var current_seed: int = 0
 
 var _regrowth_timer: float = 0.0
@@ -102,6 +106,7 @@ func generate_world(seed_val: int) -> void:
 	resource_layer.clear()
 	resources.clear()
 	occupied_cells.clear()
+	unit_cells.clear()
 
 	terrain_grid = PackedByteArray()
 	terrain_grid.resize(map_width * map_height)
@@ -127,7 +132,9 @@ func generate_world(seed_val: int) -> void:
 	astar.region = Rect2i(0, 0, map_width, map_height)
 	astar.cell_size = Vector2(TILE_SIZE, TILE_SIZE)
 	astar.offset = Vector2(float(TILE_SIZE) * 0.5, float(TILE_SIZE) * 0.5)
-	astar.diagonal_mode = AStarGrid2D.DIAGONAL_MODE_ONLY_IF_NO_OBSTACLES
+	astar.diagonal_mode = AStarGrid2D.DIAGONAL_MODE_NEVER
+	astar.default_compute_heuristic = AStarGrid2D.HEURISTIC_MANHATTAN
+	astar.default_estimate_heuristic = AStarGrid2D.HEURISTIC_MANHATTAN
 	astar.update()
 
 	var center := Vector2(float(map_width) * 0.5, float(map_height) * 0.5)
@@ -403,6 +410,49 @@ func get_building_at_cell(cell: Vector2i) -> Node2D:
 	return null
 
 
+func get_unit_at_cell(cell: Vector2i) -> Node2D:
+	var u: Variant = unit_cells.get(cell, null)
+	if is_instance_valid(u):
+		return u
+	if unit_cells.has(cell):
+		unit_cells.erase(cell)
+	return null
+
+
+func claim_unit_cell(unit: Node2D, cell: Vector2i, prev_cell: Vector2i = Vector2i(-1, -1)) -> bool:
+	if prev_cell != cell and unit_cells.get(prev_cell, null) == unit:
+		unit_cells.erase(prev_cell)
+	var existing: Node2D = get_unit_at_cell(cell)
+	if existing == null or existing == unit:
+		unit_cells[cell] = unit
+		return true
+	return false
+
+
+func release_unit_cell(unit: Node2D, cell: Vector2i) -> void:
+	if unit_cells.get(cell, null) == unit:
+		unit_cells.erase(cell)
+
+
+func find_nearest_free_unit_cell(center: Vector2i, unit: Node2D, max_r: int = 6) -> Vector2i:
+	if is_in_bounds(center) and is_walkable(center):
+		var ex0: Node2D = get_unit_at_cell(center)
+		if ex0 == null or ex0 == unit:
+			return center
+	for r in range(1, max_r + 1):
+		for dy in range(-r, r + 1):
+			for dx in range(-r, r + 1):
+				if abs(dx) != r and abs(dy) != r:
+					continue
+				var c := center + Vector2i(dx, dy)
+				if not is_in_bounds(c) or not is_walkable(c):
+					continue
+				var ex: Node2D = get_unit_at_cell(c)
+				if ex == null or ex == unit:
+					return c
+	return Vector2i(-1, -1)
+
+
 func _ensure_starter_resources(home: Vector2i) -> void:
 	var needed: Array[Dictionary] = [
 		{ "key": "food", "tile_id": ResourceTile.BERRY, "amount": 18, "min_count": 3 },
@@ -599,7 +649,20 @@ func find_world_path(from_pos: Vector2, goal_cell: Vector2i) -> PackedVector2Arr
 		return PackedVector2Array()
 	if start_cell == end_cell:
 		return PackedVector2Array([cell_to_world(end_cell)])
-	return astar.get_point_path(start_cell, end_cell)
+	var raw_pts: PackedVector2Array = astar.get_point_path(start_cell, end_cell)
+	if raw_pts.size() <= 2:
+		return raw_pts
+	# Strip collinear intermediate waypoints so a straight 40-tile walk is 2 points instead of 40
+	var simplified := PackedVector2Array()
+	simplified.append(raw_pts[0])
+	var prev_dir: Vector2 = (raw_pts[1] - raw_pts[0]).normalized()
+	for i in range(1, raw_pts.size() - 1):
+		var next_dir: Vector2 = (raw_pts[i + 1] - raw_pts[i]).normalized()
+		if prev_dir.dot(next_dir) < 0.995:
+			simplified.append(raw_pts[i])
+			prev_dir = next_dir
+	simplified.append(raw_pts[raw_pts.size() - 1])
+	return simplified
 
 
 func find_nearest_resource(origin_cell: Vector2i, resource_key: String, max_radius: int, claimed_counts: Dictionary = {}) -> Vector2i:
